@@ -94,7 +94,6 @@ const FENCE_WIDTH = 15;
 let _TextWrapper;
 const lazilyLoadTextWrapper = () => {
     if (!_TextWrapper) {
-        // eslint-disable-next-line global-require
         _TextWrapper = require('./util/text-wrapper');
     }
     return _TextWrapper;
@@ -104,7 +103,6 @@ let _stylesheet;
 const loadStyles = () => {
     if (!_stylesheet) {
         _stylesheet = document.createElement('style');
-        // eslint-disable-next-line global-require
         _stylesheet.textContent = require('!raw-loader!./renderer.css');
         _stylesheet.className = 'scratch-render-styles';
         document.head.appendChild(_stylesheet);

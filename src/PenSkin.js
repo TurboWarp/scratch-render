@@ -182,7 +182,6 @@ class PenSkin extends Skin {
      * @param {Array<number>} scale The X and Y scaling factors to be used, as percentages of this skin's "native" size.
      * @return {WebGLTexture} The GL texture representation of this skin when drawing at the given size.
      */
-    // eslint-disable-next-line no-unused-vars
     getTexture (scale) {
         return this._texture;
     }

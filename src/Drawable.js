@@ -508,7 +508,6 @@ class Drawable {
     // Otherwise, set it to `_isTouchingLinear`.
     // This allows several checks to be moved from the `isTouching` function to `updateCPURenderAttributes`.
 
-    // eslint-disable-next-line no-unused-vars
     _isTouchingNever (vec) {
         return false;
     }

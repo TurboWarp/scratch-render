@@ -1,7 +1,6 @@
 # Development files
-.eslintrc.js
+/eslint.config.mjs
 /.editorconfig
-/.eslintignore
 /.gitattributes
 /.github
 /.jsdoc.json

@@ -96,7 +96,6 @@ class Skin {
      * @return {boolean} True if this skin's texture, as returned by {@link getTexture}, should be filtered with
      * nearest-neighbor interpolation.
      */
-    // eslint-disable-next-line no-unused-vars
     useNearest (scale, drawable) {
         return true;
     }
@@ -114,7 +113,6 @@ class Skin {
      * @param {Array<number>} scale - The scaling factors to be used.
      * @return {WebGLTexture} The GL texture representation of this skin when drawing at the given size.
      */
-    // eslint-disable-next-line no-unused-vars
     getTexture (scale) {
         return this._emptyImageTexture;
     }

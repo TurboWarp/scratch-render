@@ -3,7 +3,6 @@ const {test, Test} = require('tap');
 const {rgbToHsv, hsvToRgb} = require('../../src/util/color-conversions');
 
 Test.prototype.addAssert('colorsAlmostEqual', 2, function (found, wanted, message, extra) {
-    /* eslint-disable no-invalid-this */
     message += `: found ${JSON.stringify(Array.from(found))}, wanted ${JSON.stringify(Array.from(wanted))}`;
 
     // should always return another assert call, or
@@ -20,7 +19,6 @@ Test.prototype.addAssert('colorsAlmostEqual', 2, function (found, wanted, messag
     }
 
     return this.pass(message);
-    /* eslint-enable no-invalid-this */
 });
 
 test('RGB to HSV', t => {

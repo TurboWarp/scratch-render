@@ -17,7 +17,7 @@ const rgbToHsv = ([r, g, b], dst) => {
     r /= 255;
     g /= 255;
     b /= 255;
-    let tmp = 0;
+    let tmp;
 
     if (g < b) {
         tmp = g;
