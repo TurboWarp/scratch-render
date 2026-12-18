@@ -21,6 +21,13 @@ const base = {
                 options: {
                     presets: [['env', {targets: {browsers: ['last 3 versions', 'Safari >= 8', 'iOS >= 8']}}]]
                 }
+            },
+            {
+                test: /\.woff2$/,
+                loader: 'url-loader',
+                options: {
+                    esModule: false
+                }
             }
         ]
     },

@@ -1,4 +1,4 @@
-/* global VirtualMachine, ScratchStorage, ScratchSVGRenderer */
+/* global VirtualMachine, ScratchStorage */
 
 // Wait for all SVG skins to be loaded.
 // TODO: this is extremely janky and should be removed once vm.loadProject waits for SVG skins to load
@@ -45,8 +45,7 @@ window.initVM = render => {
 
     vm.attachStorage(storage);
     vm.attachRenderer(render);
-    vm.attachV2SVGAdapter(ScratchSVGRenderer.V2SVGAdapter);
-    vm.attachV2BitmapAdapter(new ScratchSVGRenderer.BitmapAdapter());
+    vm.attachV2BitmapAdapter(new render.exports.SVGRenderer.BitmapAdapter());
 
     return vm;
 };
