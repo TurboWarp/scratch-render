@@ -18,4 +18,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps
-      - run: npm run test
+      # Firefox needs a display for WebGL; see test/helper/browsers.js
+      - run: xvfb-run -a npm run test
