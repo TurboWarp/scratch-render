@@ -1,21 +1,30 @@
+const {describe, before, after} = require('node:test');
 const playwright = require('playwright');
 
 const BROWSER_NAMES = ['chromium', 'firefox', 'webkit'];
 
 /**
- * Run a callback with a fresh page in each browser, one browser at a time.
- * @param {function(import('playwright').Page, string): Promise<void>} callback Receives the page and browser name.
+ * Define the same suite once per browser. `context.page` is ready by the time tests or `before` hooks run.
+ * @param {function({page: import('playwright').Page}): void} defineTests Defines the tests.
  */
-const forEachBrowser = async callback => {
+const describeEachBrowser = defineTests => {
     for (const browserName of BROWSER_NAMES) {
-        const browser = await playwright[browserName].launch();
-        try {
-            const page = await browser.newPage();
-            await callback(page, browserName);
-        } finally {
-            await browser.close();
-        }
+        describe(browserName, () => {
+            const context = {page: null};
+            let browser = null;
+
+            before(async () => {
+                browser = await playwright[browserName].launch();
+                context.page = await browser.newPage();
+            });
+
+            after(async () => {
+                if (browser) await browser.close();
+            });
+
+            defineTests(context);
+        });
     }
 };
 
-module.exports = {forEachBrowser};
+module.exports = {describeEachBrowser};
