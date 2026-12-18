@@ -1,5 +1,5 @@
 /* global vm */
-const {chromium} = require('playwright-chromium');
+const {forEachBrowser} = require('../helper/browsers');
 const test = require('tap').test;
 const path = require('path');
 const fs = require('fs');
@@ -61,7 +61,7 @@ const checkOneGpuMode = (t, says) => {
     }
 };
 
-const testFile = async (file, page) => {
+const testFile = async (file, page, browserName) => {
     // start each test by going to the index.html, and loading the scratch file
     await page.goto(`file://${indexHTML}`);
     const fileInput = await page.$('#file');
@@ -110,24 +110,20 @@ const testFile = async (file, page) => {
     }, allGpuModes);
 
     for (const gpuMode of allGpuModes) {
-        test(`File: ${file}, GPU Mode: ${gpuMode}`, t => checkOneGpuMode(t, says[gpuMode]));
+        test(`${browserName}: File: ${file}, GPU Mode: ${gpuMode}`, t => checkOneGpuMode(t, says[gpuMode]));
     }
 };
 
 // immediately invoked async function to let us wait for each test to finish before starting the next.
 (async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-
     const files = fs.readdirSync(testDir())
         .filter(uri => uri.endsWith('.sb2') || uri.endsWith('.sb3'));
 
-    for (const file of files) {
-        await testFile(file, page);
-    }
-
-    // close the browser window we used
-    await browser.close();
+    await forEachBrowser(async (page, browserName) => {
+        for (const file of files) {
+            await testFile(file, page, browserName);
+        }
+    });
 })().catch(err => {
     // Handle promise rejections by exiting with a nonzero code to ensure that tests don't erroneously pass
     console.error(err.message);
