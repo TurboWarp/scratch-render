@@ -21,6 +21,7 @@ const base = {
 module.exports = [
     // Playground
     Object.assign({}, base, {
+        name: 'playground',
         target: 'web',
         devServer: {
             static: false,

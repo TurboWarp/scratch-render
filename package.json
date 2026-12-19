@@ -16,7 +16,7 @@
   "scripts": {
     "webpack": "webpack --progress",
     "docs": "jsdoc -c .jsdoc.json",
-    "start": "webpack serve",
+    "start": "webpack serve --config-name playground",
     "test": "npm run test:lint && npm run webpack && npm run test:unit && npm run test:integration",
     "test:lint": "eslint",
     "test:unit": "node --test \"test/unit/*.test.js\"",
