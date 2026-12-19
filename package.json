@@ -44,6 +44,7 @@
     "@turbowarp/ancient-hull.js": "^0.2.13",
     "@turbowarp/nanolog": "^0.2.0",
     "@turbowarp/scratch-svg-renderer": "^2.0.0",
+    "events": "^3.3.0",
     "grapheme-breaker": "0.3.2",
     "ify-loader": "1.0.4",
     "linebreak": "0.3.0",
