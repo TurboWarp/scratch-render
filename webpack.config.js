@@ -9,6 +9,10 @@ const base = {
             {
                 test: /\.woff2$/,
                 type: 'asset/inline'
+            },
+            {
+                resourceQuery: /raw/,
+                type: 'asset/source'
             }
         ]
     }

@@ -1,4 +1,4 @@
-module.exports = `precision mediump float;
+precision mediump float;
 
 #ifdef DRAW_MODE_line
 uniform vec2 u_stageSize;
@@ -55,7 +55,7 @@ void main() {
 	// As long as either component is nonzero, the line length will be nonzero
 	// If the line is zero-length, give it a bit of horizontal length
 	pointDiff.x = (abs(pointDiff.x) < epsilon && abs(pointDiff.y) < epsilon) ? epsilon : pointDiff.x;
-	// The \`normalized\` vector holds rotational values equivalent to sine/cosine
+	// The `normalized` vector holds rotational values equivalent to sine/cosine
 	// We're applying the standard rotation matrix formula to the position to rotate the quad to the line angle
 	// pointDiff can hold large values so we must divide by u_lineLength instead of calling GLSL's normalize function:
 	// https://asawicki.info/news_1596_watch_out_for_reduced_precision_normalizelength_in_opengl_es
@@ -80,4 +80,3 @@ void main() {
 	v_texCoord = a_texCoord;
 	#endif
 }
-`;
