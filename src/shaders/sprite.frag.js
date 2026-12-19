@@ -1,4 +1,4 @@
-precision mediump float;
+module.exports = `precision mediump float;
 
 #ifdef DRAW_MODE_silhouette
 uniform vec4 u_silhouetteColor;
@@ -247,3 +247,4 @@ void main()
 	gl_FragColor = u_backgroundColor;
 	#endif
 }
+`;
