@@ -12,10 +12,10 @@
   "main": "./dist/node/scratch-render.js",
   "browser": "./src/index.js",
   "scripts": {
-    "build": "webpack --progress --colors",
+    "webpack": "webpack --progress --colors",
     "docs": "jsdoc -c .jsdoc.json",
     "start": "webpack-dev-server",
-    "test": "npm run test:lint && npm run build && npm run test:unit && npm run test:integration",
+    "test": "npm run test:lint && npm run webpack && npm run test:unit && npm run test:integration",
     "test:lint": "eslint",
     "test:unit": "node --test \"test/unit/*.test.js\"",
     "test:integration": "node --test --test-concurrency=1 \"test/integration/*.test.js\"",

@@ -96,7 +96,7 @@ renderer.connectWorker(worker);
 
 ## Standalone Build
 ```bash
-npm run build
+npm run webpack
 ```
 
 ```html
