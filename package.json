@@ -32,7 +32,7 @@
     "globals": "17.15.0",
     "jsdoc": "4.0.5",
     "playwright": "1.66.1",
-    "scratch-vm": "0.2.0-prerelease.20201125065300",
+    "scratch-vm": "github:TurboWarp/scratch-vm#develop",
     "webpack": "^5.114.1",
     "webpack-cli": "^7.3.3",
     "webpack-dev-server": "^6.4.1"

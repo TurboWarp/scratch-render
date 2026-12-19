@@ -13,6 +13,10 @@ const base = {
             {
                 resourceQuery: /raw/,
                 type: 'asset/source'
+            },
+            {
+                test: /\.mp3$/,
+                type: 'asset/resource'
             }
         ]
     }
@@ -62,6 +66,13 @@ module.exports = [
                 import: '@turbowarp/scratch-storage',
                 library: {
                     name: 'ScratchStorage',
+                    type: 'umd'
+                }
+            },
+            'scratch-vm': {
+                import: 'scratch-vm',
+                library: {
+                    name: 'VirtualMachine',
                     type: 'umd'
                 }
             }
