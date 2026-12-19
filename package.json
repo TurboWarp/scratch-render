@@ -25,6 +25,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@turbowarp/scratch-storage": "github:TurboWarp/scratch-storage#develop",
     "copy-webpack-plugin": "^14.0.0",
     "docdash": "0.4.0",
     "eslint": "10.17.0",
@@ -42,7 +43,6 @@
     "@turbowarp/scratch-svg-renderer": "^2.0.0",
     "events": "^3.3.0",
     "linebreak": "^2.2.0",
-    "scratch-storage": "^1.0.0",
     "twgl.js": "4.4.0",
     "unicode-trie": "^3.0.0"
   },

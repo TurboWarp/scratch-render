@@ -46,13 +46,22 @@ module.exports = [
     Object.assign({}, base, {
         target: 'web',
         entry: {
-            'scratch-render': './src/index.js'
+            'scratch-render': {
+                import: './src/index.js',
+                library: {
+                    name: 'ScratchRender',
+                    type: 'umd'
+                }
+            },
+            'scratch-storage': {
+                import: '@turbowarp/scratch-storage',
+                library: {
+                    name: 'ScratchStorage',
+                    type: 'umd'
+                }
+            }
         },
         output: {
-            library: {
-                name: 'ScratchRender',
-                type: 'umd'
-            },
             path: path.resolve('playground'),
             filename: '[name].js'
         }
