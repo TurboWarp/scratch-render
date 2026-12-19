@@ -9,8 +9,10 @@
     "type": "git",
     "url": "git+ssh://git@github.com/LLK/scratch-render.git"
   },
-  "main": "./dist/node/scratch-render.js",
-  "browser": "./src/index.js",
+  "main": "./src/index.js",
+  "files": [
+    "src/"
+  ],
   "scripts": {
     "webpack": "webpack --progress --colors",
     "docs": "jsdoc -c .jsdoc.json",
@@ -34,7 +36,6 @@
     "jsdoc": "3.6.7",
     "playwright": "1.66.1",
     "scratch-vm": "0.2.0-prerelease.20201125065300",
-    "uglifyjs-webpack-plugin": "1.3.0",
     "url-loader": "4.1.1",
     "webpack": "4.47.0",
     "webpack-cli": "3.3.12",

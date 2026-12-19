@@ -1,6 +1,5 @@
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 const path = require('path');
-const UglifyJsPlugin = require('uglifyjs-webpack-plugin');
 
 const base = {
     mode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
@@ -31,13 +30,6 @@ const base = {
             }
         ]
     },
-    optimization: {
-        minimizer: [
-            new UglifyJsPlugin({
-                include: /\.min\.js$/
-            })
-        ]
-    },
     plugins: []
 };
 
@@ -63,39 +55,17 @@ module.exports = [
             ])
         ])
     }),
-    // Web-compatible
+    // Used by the integration tests
     Object.assign({}, base, {
         target: 'web',
-        entry: {
-            'scratch-render': './src/index.js',
-            'scratch-render.min': './src/index.js'
-        },
-        output: {
-            library: 'ScratchRender',
-            libraryTarget: 'umd',
-            path: path.resolve('dist', 'web'),
-            filename: '[name].js'
-        }
-    }),
-    // Node-compatible
-    Object.assign({}, base, {
-        target: 'node',
         entry: {
             'scratch-render': './src/index.js'
         },
         output: {
             library: 'ScratchRender',
-            libraryTarget: 'commonjs2',
-            path: path.resolve('dist', 'node'),
+            libraryTarget: 'umd',
+            path: path.resolve('playground'),
             filename: '[name].js'
-        },
-        externals: {
-            '!ify-loader!grapheme-breaker': 'grapheme-breaker',
-            '!ify-loader!linebreak': 'linebreak',
-            'hull.js': true,
-            '@turbowarp/scratch-svg-renderer': true,
-            'twgl.js': true,
-            'xml-escape': true
         }
     })
 ];
