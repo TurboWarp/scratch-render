@@ -1,4 +1,4 @@
-const LineBreaker = require('!ify-loader!linebreak');
+const {LineBreaker} = require('linebreak');
 const GraphemeBreaker = require('./grapheme-breaker');
 
 /**
