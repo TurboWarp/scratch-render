@@ -131,6 +131,13 @@ class Drawable {
         this._highQuality = false;
 
         /**
+         * Maximum (inclusive) distance past the edges of the stage that fencing provably will not occur at.
+         * Can be negative. Only valid if _skinScaleDirty is false.
+         * @type {number}
+         */
+        this._fenceReach = -Infinity;
+
+        /**
          * If false, this drawable will be ignored by pick() by default.
          * The drawable may still be considered by pick() if its ID is explicitly given to pick().
          */
@@ -212,18 +219,43 @@ class Drawable {
      * @param {Array.<number>} position A new position.
      */
     updatePosition (position) {
-        if (this._position[0] !== position[0] ||
-            this._position[1] !== position[1]) {
+        this.setPosition(position[0], position[1]);
+    }
+
+    /**
+     * updatePosition but doesn't require an array.
+     * @param {number} x New x position.
+     * @param {number} y New y position.
+     */
+    setPosition (x, y) {
+        const position = this._position;
+        if (position[0] !== x || position[1] !== y) {
             if (this._highQuality) {
-                this._position[0] = position[0];
-                this._position[1] = position[1];
+                position[0] = x;
+                position[1] = y;
             } else {
-                this._position[0] = Math.round(position[0]);
-                this._position[1] = Math.round(position[1]);
+                position[0] = Math.round(x);
+                position[1] = Math.round(y);
             }
             this._renderer.dirty = true;
             this.setTransformDirty();
         }
+    }
+
+    /**
+     * Check if a position provably does not need to be fenced.
+     * @param {number} x
+     * @param {number} y
+     * @returns {boolean} false if fencing *might* be needed.
+     */
+    isProvablyUnfenced (x, y) {
+        return (
+            // If the skin scale is dirty, we'll force the caller to use the slower route via
+            // getFencedPositionOfDrawable which will force it to be computed for the next call.
+            !this._skinScaleDirty &&
+            Math.abs(x) <= this._renderer._xRight + this._fenceReach &&
+            Math.abs(y) <= this._renderer._yTop + this._fenceReach
+        );
     }
 
     /**
@@ -406,6 +438,8 @@ class Drawable {
             scaledSize[1] = skinSize[1] * this._scale[1] / 100;
             // scaledSize[2] = 0;
 
+            this._fenceReach = this._calculateFenceReach();
+
             this._skinScaleDirty = false;
         }
 
@@ -456,6 +490,40 @@ class Drawable {
         // modelMatrix[15] = 1;
 
         this._transformDirty = false;
+    }
+
+    /**
+     * @returns {number}
+     * @private
+     */
+    _calculateFenceReach () {
+        const halfWidth = Math.abs(this._skinScale[0]) / 2;
+        const halfHeight = Math.abs(this._skinScale[1]) / 2;
+        const halfSize = halfWidth + halfHeight;
+        const centerX = Math.abs(this._rotationAdjusted[0]);
+        const centerY = Math.abs(this._rotationAdjusted[1]);
+
+        // If the project sets size to Infinity, they can never be fenced.
+        if (!Number.isFinite(halfSize)) {
+            return Infinity;
+        }
+
+        // Numerical precision breaks down past here.
+        if (halfSize >= 1e5) {
+            return -Infinity;
+        }
+
+        // Find the largest circle around the rotation center that fits inside the skin.
+        // If the rotation center is outside, the radius is negative: minus the distance to the skin.
+        const outsideX = centerX - halfWidth;
+        const outsideY = centerY - halfHeight;
+        const radius = outsideX <= 0 && outsideY <= 0 ?
+            -Math.max(outsideX, outsideY) :
+            -Math.hypot(Math.max(outsideX, 0), Math.max(outsideY, 0));
+
+        // See getFencedPositionOfDrawable.
+        // 1px extra margin to account for rounding error.
+        return radius - Math.min(RenderConstants.FENCE_WIDTH, halfSize) - 1;
     }
 
     /**

@@ -83,13 +83,6 @@ const colorMatches = (a, b, offset) => (
     (a[2] & 0b11110000) === (b[offset + 2] & 0b11110000)
 );
 
-/**
- * Sprite Fencing - The number of pixels a sprite is required to leave remaining
- * onscreen around the edge of the staging area.
- * @type {number}
- */
-const FENCE_WIDTH = 15;
-
 // Loading text wrapper takes a while because of some of its dependencies, so only do so when needed.
 let _TextWrapper;
 const lazilyLoadTextWrapper = () => {
@@ -706,7 +699,6 @@ class RenderWebGL extends EventEmitter {
         newSkin.setTextBubble(type, text, pointsLeft);
         this._reskin(skinId, newSkin);
     }
-
 
     /**
      * Destroy an existing skin. Do not use the skin or its ID after calling this.
@@ -1889,13 +1881,13 @@ class RenderWebGL extends EventEmitter {
         const aabb = drawable._skin.getFenceBounds(drawable, __fenceBounds);
         const inset = Math.floor(Math.min(aabb.width, aabb.height) / 2);
 
-        const sx = this._xRight - Math.min(FENCE_WIDTH, inset);
+        const sx = this._xRight - Math.min(RenderConstants.FENCE_WIDTH, inset);
         if (aabb.right + dx < -sx) {
             x = Math.ceil(drawable._position[0] - (sx + aabb.right));
         } else if (aabb.left + dx > sx) {
             x = Math.floor(drawable._position[0] + (sx - aabb.left));
         }
-        const sy = this._yTop - Math.min(FENCE_WIDTH, inset);
+        const sy = this._yTop - Math.min(RenderConstants.FENCE_WIDTH, inset);
         if (aabb.top + dy < -sy) {
             y = Math.ceil(drawable._position[1] - (sy + aabb.top));
         } else if (aabb.bottom + dy > sy) {
