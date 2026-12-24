@@ -5,7 +5,7 @@ class CanvasMeasurementProvider {
      */
     constructor (ctx) {
         this._ctx = ctx;
-        this._cache = {};
+        this._cache = Object.create(null);
     }
 
 
@@ -41,7 +41,7 @@ class CanvasMeasurementProvider {
      * Resets the internal cache. Call after the canvas's font changes.
      */
     clearCache () {
-        this._cache = {};
+        this._cache = Object.create(null);
     }
 }
 
