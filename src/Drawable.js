@@ -514,7 +514,7 @@ class Drawable {
         }
 
         // Find the largest circle around the rotation center that fits inside the skin.
-        // If the rotation center is outside, the radius is distance to skin.
+        // If the rotation center is outside, the radius is negative: minus the distance to the skin.
         const outsideX = centerX - halfWidth;
         const outsideY = centerY - halfHeight;
         const radius = outsideX <= 0 && outsideY <= 0 ?
