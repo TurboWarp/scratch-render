@@ -63,7 +63,7 @@ class PenSkin extends Skin {
         /** @type {object} */
         this._usePenBufferDrawRegionId = {
             enter: () => this._enterUsePenBuffer(),
-            exit: () => this._exitUsePenBuffer()
+            exit: () => {}
         };
 
         /** @type {WebGLRenderingContext} */
@@ -84,7 +84,7 @@ class PenSkin extends Skin {
         /** @type {object} */
         this._drawTextureRegionId = {
             enter: () => this._enterDrawTexture(),
-            exit: () => this._exitDrawTexture()
+            exit: () => {}
         };
 
         this.a_position_glbuffer = gl.createBuffer();
@@ -261,17 +261,13 @@ class PenSkin extends Skin {
     }
 
     /**
-     * Return to a base state from _lineOnBufferDrawRegionId.
+     * Finish drawing lines in the _lineOnBufferDrawRegionId region.
      */
     _exitDrawLineOnBuffer () {
         // tw: flush when exiting pen rendering
         if (this.attribute_index) {
             this._flushLines();
         }
-
-        const gl = this._renderer.gl;
-
-        twgl.bindFramebufferInfo(gl, null);
     }
 
     /**
@@ -279,13 +275,6 @@ class PenSkin extends Skin {
      */
     _enterUsePenBuffer () {
         twgl.bindFramebufferInfo(this._renderer.gl, this._framebuffer);
-    }
-
-    /**
-     * Return to a base state
-     */
-    _exitUsePenBuffer () {
-        twgl.bindFramebufferInfo(this._renderer.gl, null);
     }
 
     // tw: draw region used to preserve texture when resizing
@@ -296,9 +285,7 @@ class PenSkin extends Skin {
         gl.useProgram(this._drawTextureShader.program);
         twgl.setBuffersAndAttributes(gl, this._drawTextureShader, this._renderer._bufferInfo);
     }
-    _exitDrawTexture () {
-        this._exitUsePenBuffer();
-    }
+
     _drawPenTexture (texture) {
         this._renderer.enterDrawRegion(this._drawTextureRegionId);
         const gl = this._renderer.gl;
