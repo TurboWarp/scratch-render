@@ -63,7 +63,7 @@ class PenSkin extends Skin {
         /** @type {object} */
         this._usePenBufferDrawRegionId = {
             enter: () => this._enterUsePenBuffer(),
-            exit: () => this._exitUsePenBuffer()
+            exit: () => {}
         };
 
         /** @type {WebGLRenderingContext} */
@@ -84,7 +84,7 @@ class PenSkin extends Skin {
         /** @type {object} */
         this._drawTextureRegionId = {
             enter: () => this._enterDrawTexture(),
-            exit: () => this._exitDrawTexture()
+            exit: () => {}
         };
 
         this.a_position_glbuffer = gl.createBuffer();
@@ -219,18 +219,78 @@ class PenSkin extends Skin {
      * @param {number} y1 - the Y coordinate of the end of the line.
      */
     drawLine (penAttributes, x0, y0, x1, y1) {
+        this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
+
+        const iters = this.instancedRendering ? 1 : 6;
+
+        // For some reason, looking up the size of a buffer through .length can be slow,
+        // so use a constant instead.
+        if (this.attribute_index + (PEN_ATTRIBUTE_STRIDE * iters) > PEN_ATTRIBUTE_BUFFER_SIZE) {
+            this._flushLines();
+        }
+
         // For compatibility with Scratch 2.0, offset pen lines of width 1 and 3 so they're pixel-aligned.
         // See https://github.com/LLK/scratch-render/pull/314
         const diameter = penAttributes.diameter || DefaultPenAttributes.diameter;
         const offset = (diameter === 1 || diameter === 3) ? 0.5 : 0;
 
-        this._drawLineOnBuffer(
-            penAttributes,
-            x0 + offset, y0 + offset,
-            x1 + offset, y1 + offset
-        );
+        const penColor = penAttributes.color4f || DefaultPenAttributes.color4f;
+        const alpha = penColor[3];
+
+        // tw: apply renderQuality
+        // Some extensions pass coordinates as strings, so the offset must be added before multiplying.
+        const quality = this.renderQuality;
+        x0 = (x0 + offset) * quality;
+        y0 = (y0 + offset) * quality;
+        x1 = (x1 + offset) * quality;
+        y1 = (y1 + offset) * quality;
+
+        // Fun fact: Doing this calculation in the shader has the potential to overflow the floating-point range.
+        // 'mediump' precision is only required to have a range up to 2^14 (16384), so any lines longer than 2^7 (128)
+        // can overflow that, because you're squaring the operands, and they could end up as "infinity".
+        // Even GLSL's `length` function won't save us here:
+        // https://asawicki.info/news_1596_watch_out_for_reduced_precision_normalizelength_in_opengl_es
+        const lineDiffX = x1 - x0;
+        const lineDiffY = y1 - y0;
+        const lineLength = Math.sqrt((lineDiffX * lineDiffX) + (lineDiffY * lineDiffY));
+
+        // Only read and write attribute_index once because doing it for every value is slow.
+        const data = this.attribute_data;
+        const index = this.attribute_index;
+        // Pen color sent to the GPU is pre-multiplied by transparency
+        data[index] = penColor[0] * alpha;
+        data[index + 1] = penColor[1] * alpha;
+        data[index + 2] = penColor[2] * alpha;
+        data[index + 3] = alpha;
+
+        data[index + 4] = diameter * quality;
+        data[index + 5] = lineLength;
+
+        data[index + 6] = x0;
+        data[index + 7] = -y0;
+        data[index + 8] = lineDiffX;
+        data[index + 9] = -lineDiffY;
+
+        if (iters === 1) {
+            this.attribute_index = index + PEN_ATTRIBUTE_STRIDE;
+        } else {
+            this._repeatLine(index);
+        }
 
         this._silhouetteDirty = true;
+    }
+
+    /**
+     * Fallback path when no instanced rendering to copy line data.
+     * @param {number} index - where the first copy starts in attribute_data.
+     */
+    _repeatLine (index) {
+        const data = this.attribute_data;
+        const end = index + (PEN_ATTRIBUTE_STRIDE * 6);
+        for (let i = index + PEN_ATTRIBUTE_STRIDE; i < end; i++) {
+            data[i] = data[i - PEN_ATTRIBUTE_STRIDE];
+        }
+        this.attribute_index = end;
     }
 
     /**
@@ -261,17 +321,13 @@ class PenSkin extends Skin {
     }
 
     /**
-     * Return to a base state from _lineOnBufferDrawRegionId.
+     * Finish drawing lines in the _lineOnBufferDrawRegionId region.
      */
     _exitDrawLineOnBuffer () {
         // tw: flush when exiting pen rendering
         if (this.attribute_index) {
             this._flushLines();
         }
-
-        const gl = this._renderer.gl;
-
-        twgl.bindFramebufferInfo(gl, null);
     }
 
     /**
@@ -279,13 +335,6 @@ class PenSkin extends Skin {
      */
     _enterUsePenBuffer () {
         twgl.bindFramebufferInfo(this._renderer.gl, this._framebuffer);
-    }
-
-    /**
-     * Return to a base state
-     */
-    _exitUsePenBuffer () {
-        twgl.bindFramebufferInfo(this._renderer.gl, null);
     }
 
     // tw: draw region used to preserve texture when resizing
@@ -296,9 +345,7 @@ class PenSkin extends Skin {
         gl.useProgram(this._drawTextureShader.program);
         twgl.setBuffersAndAttributes(gl, this._drawTextureShader, this._renderer._bufferInfo);
     }
-    _exitDrawTexture () {
-        this._exitUsePenBuffer();
-    }
+
     _drawPenTexture (texture) {
         this._renderer.enterDrawRegion(this._drawTextureRegionId);
         const gl = this._renderer.gl;
@@ -329,75 +376,6 @@ class PenSkin extends Skin {
         });
         twgl.setUniforms(this._drawTextureShader, uniforms);
         twgl.drawBufferInfo(gl, this._renderer._bufferInfo, gl.TRIANGLES);
-    }
-
-    /**
-     * Draw a line on the framebuffer.
-     * Note that the point coordinates are in the following coordinate space:
-     * +y is down, (0, 0) is the center, and the coords range from (-width / 2, -height / 2) to (height / 2, width / 2).
-     * @param {PenAttributes} penAttributes - how the line should be drawn.
-     * @param {number} x0 - the X coordinate of the beginning of the line.
-     * @param {number} y0 - the Y coordinate of the beginning of the line.
-     * @param {number} x1 - the X coordinate of the end of the line.
-     * @param {number} y1 - the Y coordinate of the end of the line.
-     */
-    _drawLineOnBuffer (penAttributes, x0, y0, x1, y1) {
-        this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
-
-        const iters = this.instancedRendering ? 1 : 6;
-
-        // For some reason, looking up the size of a buffer through .length can be slow,
-        // so use a constant instead.
-        if (this.attribute_index + (PEN_ATTRIBUTE_STRIDE * iters) > PEN_ATTRIBUTE_BUFFER_SIZE) {
-            this._flushLines();
-        }
-
-        const penColor = penAttributes.color4f || DefaultPenAttributes.color4f;
-
-        // tw: apply renderQuality
-        x0 *= this.renderQuality;
-        y0 *= this.renderQuality;
-        x1 *= this.renderQuality;
-        y1 *= this.renderQuality;
-
-        // Fun fact: Doing this calculation in the shader has the potential to overflow the floating-point range.
-        // 'mediump' precision is only required to have a range up to 2^14 (16384), so any lines longer than 2^7 (128)
-        // can overflow that, because you're squaring the operands, and they could end up as "infinity".
-        // Even GLSL's `length` function won't save us here:
-        // https://asawicki.info/news_1596_watch_out_for_reduced_precision_normalizelength_in_opengl_es
-        const lineDiffX = x1 - x0;
-        const lineDiffY = y1 - y0;
-        const lineLength = Math.sqrt((lineDiffX * lineDiffX) + (lineDiffY * lineDiffY));
-
-        // tw: apply renderQuality
-        const lineThickness = (penAttributes.diameter || DefaultPenAttributes.diameter) * this.renderQuality;
-
-        for (let i = 0; i < iters; i++) {
-            // Pen color sent to the GPU is pre-multiplied by transparency
-            this.attribute_data[this.attribute_index] = penColor[0] * penColor[3];
-            this.attribute_index++;
-            this.attribute_data[this.attribute_index] = penColor[1] * penColor[3];
-            this.attribute_index++;
-            this.attribute_data[this.attribute_index] = penColor[2] * penColor[3];
-            this.attribute_index++;
-            this.attribute_data[this.attribute_index] = penColor[3];
-            this.attribute_index++;
-
-            this.attribute_data[this.attribute_index] = lineThickness;
-            this.attribute_index++;
-
-            this.attribute_data[this.attribute_index] = lineLength;
-            this.attribute_index++;
-
-            this.attribute_data[this.attribute_index] = x0;
-            this.attribute_index++;
-            this.attribute_data[this.attribute_index] = -y0;
-            this.attribute_index++;
-            this.attribute_data[this.attribute_index] = lineDiffX;
-            this.attribute_index++;
-            this.attribute_data[this.attribute_index] = -lineDiffY;
-            this.attribute_index++;
-        }
     }
 
     _flushLines () {
