@@ -239,6 +239,12 @@ class RenderWebGL extends EventEmitter {
         /** @type {function} */
         this._exitRegion = null;
 
+        /**
+         * Reused by each stamp to avoid allocations.
+         * @type {module:twgl/m4.Mat4}
+         */
+        this._stampProjection = twgl.m4.identity();
+
         /** @type {object} */
         this._backgroundDrawRegionId = {
             enter: () => this._enterDrawBackground(),
@@ -1966,7 +1972,7 @@ class RenderWebGL extends EventEmitter {
         const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
 
         const gl = this._gl;
-        twgl.bindFramebufferInfo(gl, skin._framebuffer);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, skin._framebuffer.framebuffer);
 
         // Limit size of viewport to the bounds around the stamp Drawable and create the projection matrix for the draw.
         // TW: We upscale the "stage space" to "screen space" and then snap the coordinates so that tiled projects
@@ -1990,7 +1996,8 @@ class RenderWebGL extends EventEmitter {
             bounds.top / quality,
             bounds.bottom / quality,
             -1,
-            1
+            1,
+            this._stampProjection
         );
 
         // Draw the stamped sprite onto the PenSkin's framebuffer.
