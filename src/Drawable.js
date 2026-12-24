@@ -212,14 +212,23 @@ class Drawable {
      * @param {Array.<number>} position A new position.
      */
     updatePosition (position) {
-        if (this._position[0] !== position[0] ||
-            this._position[1] !== position[1]) {
+        this.setPosition(position[0], position[1]);
+    }
+
+    /**
+     * updatePosition but doesn't require an array.
+     * @param {number} x New x position.
+     * @param {number} y New y position.
+     */
+    setPosition (x, y) {
+        const position = this._position;
+        if (position[0] !== x || position[1] !== y) {
             if (this._highQuality) {
-                this._position[0] = position[0];
-                this._position[1] = position[1];
+                position[0] = x;
+                position[1] = y;
             } else {
-                this._position[0] = Math.round(position[0]);
-                this._position[1] = Math.round(position[1]);
+                position[0] = Math.round(x);
+                position[1] = Math.round(y);
             }
             this._renderer.dirty = true;
             this.setTransformDirty();
