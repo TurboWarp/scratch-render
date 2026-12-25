@@ -44,8 +44,8 @@ test('_fenceReach', () => {
     assert.equal(getReach({size: [200, 100], center: [-3, -4]}), -21);
     // Empty
     assert.equal(getReach({size: [0, 0], center: [0, 0]}), -1);
-    // Too large
-    assert.equal(getReach({size: [1e6, 1e6], center: [0, 0]}), -Infinity);
+    // Rounding margin grows with size
+    assert.equal(getReach({size: [1e6, 1e6], center: [0, 0]}), -25);
 });
 
 test('infinite size is never fenced', () => {
@@ -75,6 +75,29 @@ test('isProvablyUnfenced', () => {
     assert.equal(drawable.isProvablyUnfenced(300, 0), true);
 });
 
+test('isProvablyUnfenced is false after changing size very far away', () => {
+    for (const [x, y] of [[1e9, 0], [0, -1e9]]) {
+        const {drawable} = setup({size: [100, 100], center: [50, 50]});
+        drawable.setPosition(x, y);
+        drawable.updateScale([50, 50]);
+        drawable._calculateTransform();
+        assert.equal(drawable.isProvablyUnfenced(0, 0), false);
+    }
+});
+
+test('isProvablyUnfenced is false after a NaN position', () => {
+    const {renderer, drawable} = setup({size: [200, 200], center: [0, 100]});
+    drawable.setPosition(0, NaN);
+
+    // NaN lets a normal size sprite get very far away
+    assert.deepEqual(getFencedPosition(renderer, [2e9, 0]), [2e9, 0]);
+    drawable.setPosition(2e9, 0);
+
+    // This wouldn't be fenced if not for rounding errors
+    assert.deepEqual(getFencedPosition(renderer, [224, 0]), [197, 0]);
+    assert.equal(drawable.isProvablyUnfenced(224, 0), false);
+});
+
 test('isProvablyUnfenced is false until the transform is updated', () => {
     const changes = {
         scale: drawable => drawable.updateScale([50, 50]),
@@ -102,7 +125,7 @@ test('provably unfenced positions are not changed by fencing', () => {
         for (const height of sizes) {
             for (const centerX of centers) {
                 for (const centerY of centers) {
-                    for (const scale of [-100, 13.7, 254]) {
+                    for (const scale of [-100, 13.7, 254, 1e24]) {
                         const {renderer, drawable} = setup({
                             size: [width, height],
                             center: [width * centerX, height * centerY],

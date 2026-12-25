@@ -508,8 +508,9 @@ class Drawable {
             return Infinity;
         }
 
-        // Numerical precision breaks down past here.
-        if (halfSize >= 1e5) {
+        // Scratch's fencing has rounding errors when the sprite's old position is very
+        // large. We'll bail in those scenarios too.
+        if (Math.abs(this._position[0]) > 1e6 || Math.abs(this._position[1]) > 1e6) {
             return -Infinity;
         }
 
@@ -522,8 +523,9 @@ class Drawable {
             -Math.hypot(Math.max(outsideX, 0), Math.max(outsideY, 0));
 
         // See getFencedPositionOfDrawable.
-        // 1px extra margin to account for rounding error.
-        return radius - Math.min(RenderConstants.FENCE_WIDTH, halfSize) - 1;
+        // Extra margin to account for rounding error. We always give at least 1 pixel for rounding.
+        // At large scales, those error becomes more significant, so we give more margin.
+        return radius - Math.min(RenderConstants.FENCE_WIDTH, halfSize) - Math.max(1, halfSize * 1e-5);
     }
 
     /**
