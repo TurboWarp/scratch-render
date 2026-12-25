@@ -249,10 +249,10 @@ class Drawable {
      * @returns {boolean} false if fencing *might* be needed.
      */
     isProvablyUnfenced (x, y) {
+        if (this._skinScaleDirty) {
+            this._updateSkinScale();
+        }
         return (
-            // If the skin scale is dirty, we'll force the caller to use the slower route via
-            // getFencedPositionOfDrawable which will force it to be computed for the next call.
-            !this._skinScaleDirty &&
             Math.abs(x) <= this._renderer._xRight + this._fenceReach &&
             Math.abs(y) <= this._renderer._yTop + this._fenceReach
         );
@@ -384,6 +384,64 @@ class Drawable {
             this._rotationTransformDirty = false;
         }
 
+        if (this._rotationCenterDirty || this._skinScaleDirty) {
+            this._updateSkinScale();
+        }
+
+        const modelMatrix = this._uniforms.u_modelMatrix;
+
+        // twgl version of the following in function work.
+        // twgl.m4.identity(modelMatrix);
+        // twgl.m4.translate(modelMatrix, this._position, modelMatrix);
+        // twgl.m4.multiply(modelMatrix, this._rotationMatrix, modelMatrix);
+        // twgl.m4.translate(modelMatrix, this._rotationAdjusted, modelMatrix);
+        // twgl.m4.scale(modelMatrix, scaledSize, modelMatrix);
+
+        // Drawable configures a 3D matrix for drawing in WebGL, but most values
+        // will never be set because the inputs are on the X and Y position axis
+        // and the Z rotation axis. Drawable can bring the work inside
+        // _calculateTransform and greatly reduce the ammount of math and array
+        // assignments needed.
+
+        const scale0 = this._skinScale[0];
+        const scale1 = this._skinScale[1];
+        const rotation00 = this._rotationMatrix[0];
+        const rotation01 = this._rotationMatrix[1];
+        const rotation10 = this._rotationMatrix[4];
+        const rotation11 = this._rotationMatrix[5];
+        const adjusted0 = this._rotationAdjusted[0];
+        const adjusted1 = this._rotationAdjusted[1];
+        const position0 = this._position[0];
+        const position1 = this._position[1];
+
+        // Commented assignments show what the values are when the matrix was
+        // instantiated. Those values will never change so they do not need to
+        // be reassigned.
+        modelMatrix[0] = scale0 * rotation00;
+        modelMatrix[1] = scale0 * rotation01;
+        // modelMatrix[2] = 0;
+        // modelMatrix[3] = 0;
+        modelMatrix[4] = scale1 * rotation10;
+        modelMatrix[5] = scale1 * rotation11;
+        // modelMatrix[6] = 0;
+        // modelMatrix[7] = 0;
+        // modelMatrix[8] = 0;
+        // modelMatrix[9] = 0;
+        // modelMatrix[10] = 1;
+        // modelMatrix[11] = 0;
+        modelMatrix[12] = (rotation00 * adjusted0) + (rotation10 * adjusted1) + position0;
+        modelMatrix[13] = (rotation01 * adjusted0) + (rotation11 * adjusted1) + position1;
+        // modelMatrix[14] = 0;
+        // modelMatrix[15] = 1;
+
+        this._transformDirty = false;
+    }
+
+    /**
+     * Update the parts of the transform that depend on the skin and scale but not position or direction.
+     * @private
+     */
+    _updateSkinScale () {
         // Adjust rotation center relative to the skin.
         if (this._rotationCenterDirty && this.skin !== null) {
             // twgl version of the following in function work.
@@ -442,54 +500,6 @@ class Drawable {
 
             this._skinScaleDirty = false;
         }
-
-        const modelMatrix = this._uniforms.u_modelMatrix;
-
-        // twgl version of the following in function work.
-        // twgl.m4.identity(modelMatrix);
-        // twgl.m4.translate(modelMatrix, this._position, modelMatrix);
-        // twgl.m4.multiply(modelMatrix, this._rotationMatrix, modelMatrix);
-        // twgl.m4.translate(modelMatrix, this._rotationAdjusted, modelMatrix);
-        // twgl.m4.scale(modelMatrix, scaledSize, modelMatrix);
-
-        // Drawable configures a 3D matrix for drawing in WebGL, but most values
-        // will never be set because the inputs are on the X and Y position axis
-        // and the Z rotation axis. Drawable can bring the work inside
-        // _calculateTransform and greatly reduce the ammount of math and array
-        // assignments needed.
-
-        const scale0 = this._skinScale[0];
-        const scale1 = this._skinScale[1];
-        const rotation00 = this._rotationMatrix[0];
-        const rotation01 = this._rotationMatrix[1];
-        const rotation10 = this._rotationMatrix[4];
-        const rotation11 = this._rotationMatrix[5];
-        const adjusted0 = this._rotationAdjusted[0];
-        const adjusted1 = this._rotationAdjusted[1];
-        const position0 = this._position[0];
-        const position1 = this._position[1];
-
-        // Commented assignments show what the values are when the matrix was
-        // instantiated. Those values will never change so they do not need to
-        // be reassigned.
-        modelMatrix[0] = scale0 * rotation00;
-        modelMatrix[1] = scale0 * rotation01;
-        // modelMatrix[2] = 0;
-        // modelMatrix[3] = 0;
-        modelMatrix[4] = scale1 * rotation10;
-        modelMatrix[5] = scale1 * rotation11;
-        // modelMatrix[6] = 0;
-        // modelMatrix[7] = 0;
-        // modelMatrix[8] = 0;
-        // modelMatrix[9] = 0;
-        // modelMatrix[10] = 1;
-        // modelMatrix[11] = 0;
-        modelMatrix[12] = (rotation00 * adjusted0) + (rotation10 * adjusted1) + position0;
-        modelMatrix[13] = (rotation01 * adjusted0) + (rotation11 * adjusted1) + position1;
-        // modelMatrix[14] = 0;
-        // modelMatrix[15] = 1;
-
-        this._transformDirty = false;
     }
 
     /**
@@ -522,10 +532,24 @@ class Drawable {
             -Math.max(outsideX, outsideY) :
             -Math.hypot(Math.max(outsideX, 0), Math.max(outsideY, 0));
 
-        // See getFencedPositionOfDrawable.
+        // Fencing keeps up to FENCE_WIDTH pixels of the sprite on the stage. Circle can go past the
+        // edge until only this much is left.
+        const maxFenceWidth = Math.min(RenderConstants.FENCE_WIDTH, halfSize);
+        const reachFromCircle = radius - maxFenceWidth;
+
+        // Separately, if the middle of the skin is on the stage, then at least half the sprite is, and thus
+        // cannot be fenced.
+        const maxDistanceToMiddle = centerX + centerY;
+        const reachFromMiddle = -maxDistanceToMiddle;
+
+        // Either of the measures above can prove that fencing won't happen. Use whichever one gives us the
+        // biggest range. Circle typically works better on large sprites and the middle check can work well
+        // on small sprites.
+        const reach = Math.max(reachFromCircle, reachFromMiddle);
+
         // Extra margin to account for rounding error. We always give at least 1 pixel for rounding.
         // At large scales, those error becomes more significant, so we give more margin.
-        return radius - Math.min(RenderConstants.FENCE_WIDTH, halfSize) - Math.max(1, halfSize * 1e-5);
+        return reach - Math.max(1, halfSize * 1e-5);
     }
 
     /**

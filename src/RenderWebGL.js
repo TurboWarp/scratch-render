@@ -1881,9 +1881,14 @@ class RenderWebGL extends EventEmitter {
         const aabb = drawable._skin.getFenceBounds(drawable, __fenceBounds);
         const inset = Math.floor(Math.min(aabb.width, aabb.height) / 2);
 
-        // Disable fast fencing for this drawable because it's gotten itself into a strange and invalid spot.
-        if (Number.isNaN(inset)) {
-            drawable._fenceReach = -Infinity;
+        if (drawable._fenceReach !== Infinity) {
+            if (Number.isNaN(inset)) {
+                // Disable fast fencing for this drawable because it's gotten itself into a strange and invalid spot.
+                drawable._fenceReach = -Infinity;
+            } else if (drawable._fenceReach === -Infinity) {
+                // It went somewhere normal. Allow fast fencing again.
+                drawable._fenceReach = drawable._calculateFenceReach();
+            }
         }
 
         const sx = this._xRight - Math.min(RenderConstants.FENCE_WIDTH, inset);

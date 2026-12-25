@@ -42,6 +42,9 @@ test('_fenceReach', () => {
     // Center outside
     assert.equal(getReach({size: [200, 100], center: [-3, 50]}), -19);
     assert.equal(getReach({size: [200, 100], center: [-3, -4]}), -21);
+    // Small, so the center of the skin only needs to be on the stage
+    assert.equal(getReach({size: [10, 10], center: [5, 5]}), -1);
+    assert.equal(getReach({size: [10, 10], center: [4, 5]}), -2);
     // Empty
     assert.equal(getReach({size: [0, 0], center: [0, 0]}), -1);
     // Rounding margin grows with size
@@ -56,6 +59,8 @@ test('infinite size is never fenced', () => {
             for (const direction of DIRECTIONS) {
                 drawable.updateDirection(direction);
                 assert.deepEqual(getFencedPosition(renderer, [1e9, -1e9]), [1e9, -1e9]);
+                // Should still be fast after fencing sees the NaN bounds
+                assert.equal(drawable.isProvablyUnfenced(1e9, -1e9), true);
             }
         }
     }
@@ -63,10 +68,10 @@ test('infinite size is never fenced', () => {
 
 test('isProvablyUnfenced', () => {
     const {renderer, drawable} = setup({size: [10, 10], center: [5, 5]});
-    assert.equal(drawable._fenceReach, -6);
-    assert.equal(drawable.isProvablyUnfenced(-234, 174), true);
-    assert.equal(drawable.isProvablyUnfenced(-234.1, 174), false);
-    assert.equal(drawable.isProvablyUnfenced(-234, 174.1), false);
+    assert.equal(drawable._fenceReach, -1);
+    assert.equal(drawable.isProvablyUnfenced(-239, 179), true);
+    assert.equal(drawable.isProvablyUnfenced(-239.1, 179), false);
+    assert.equal(drawable.isProvablyUnfenced(-239, 179.1), false);
     assert.equal(drawable.isProvablyUnfenced(NaN, 0), false);
     assert.equal(drawable.isProvablyUnfenced(0, NaN), false);
 
@@ -96,25 +101,33 @@ test('isProvablyUnfenced is false after a NaN position', () => {
     // This wouldn't be fenced if not for rounding errors
     assert.deepEqual(getFencedPosition(renderer, [224, 0]), [197, 0]);
     assert.equal(drawable.isProvablyUnfenced(224, 0), false);
+    drawable.setPosition(197, 0);
+
+    // Recovers now that the old position is normal again
+    assert.deepEqual(getFencedPosition(renderer, [0, 0]), [0, 0]);
+    assert.equal(drawable.isProvablyUnfenced(0, 0), true);
 });
 
-test('isProvablyUnfenced is false until the transform is updated', () => {
+test('isProvablyUnfenced uses new scale, rotation center, and skin immediately', () => {
     const changes = {
-        scale: drawable => drawable.updateScale([50, 50]),
-        rotationCenter: drawable => {
+        scale: [drawable => drawable.updateScale([1000, 1000]), 34],
+        rotationCenter: [drawable => {
             drawable.skin.rotationCenter = [1, 1];
-        },
-        skin: drawable => {
-            drawable.skin = new MockSkin(1, drawable._renderer);
-        }
+        }, -9],
+        skin: [drawable => {
+            const skin = new MockSkin(1, drawable._renderer);
+            skin.size = [100, 100];
+            skin.rotationCenter = [50, 50];
+            drawable.skin = skin;
+        }, 34]
     };
-    for (const [name, change] of Object.entries(changes)) {
+    for (const [name, [change, expectedReach]] of Object.entries(changes)) {
         const {drawable} = setup({size: [10, 10], center: [5, 5]});
-        assert.equal(drawable.isProvablyUnfenced(0, 0), true, name);
+        assert.equal(drawable._fenceReach, -1, name);
         change(drawable);
-        assert.equal(drawable.isProvablyUnfenced(0, 0), false, name);
-        drawable._calculateTransform();
-        assert.equal(drawable.isProvablyUnfenced(0, 0), true, name);
+        assert.equal(drawable.isProvablyUnfenced(240 + expectedReach, 0), true, name);
+        assert.equal(drawable.isProvablyUnfenced(240 + expectedReach + 0.1, 0), false, name);
+        assert.equal(drawable._fenceReach, expectedReach, name);
     }
 });
 
