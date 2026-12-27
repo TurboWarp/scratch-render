@@ -402,7 +402,7 @@ class PenSkin extends Skin {
      */
     _canWait () {
         return (
-            this._renderer._canUseSpriteBatcher &&
+            this._renderer.canUseSpriteBatcher &&
             !this._renderer.hasForeignDrawCalls &&
             this._flushLines === originalFlushLines &&
             this._lineOnBufferDrawRegionId.exit === this._originalLineRegionExit

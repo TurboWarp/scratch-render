@@ -182,11 +182,10 @@ class SVGSkin extends Skin {
     }
 
     prepareStamp (scaleX, scaleY) {
-        // The largest texture is also used as the silhouette, so touching blocks can notice when it is created.
-        const scale = Math.min(Math.max(Math.abs(scaleX), Math.abs(scaleY)) / 100, this._maxTextureScale);
-        if (scale > this._largestMIPScale) {
-            this.getTexture([scaleX, scaleY]);
-        }
+        // Creating a texture can change the silhouette, which touching blocks use. Browsers can also decide to draw our
+        // <canvas> with or without the GPU depending on what happened before, which changes how smooth it looks.
+        // So don't wait until the stamp is drawn.
+        this.getTexture([scaleX, scaleY]);
     }
 
     /**

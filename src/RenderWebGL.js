@@ -253,13 +253,16 @@ class RenderWebGL extends EventEmitter {
         };
 
         /**
-         * Draws many sprites at once. Created when it is used for the first time.
+         * Draws many sprites at once. null if the browser doesn't support it.
          * @type {SpriteBatcher|null}
          */
-        this._spriteBatcher = null;
+        this.spriteBatcher = null;
 
-        /** @type {boolean} */
-        this._canUseSpriteBatcher = SpriteBatcher.isSupported(gl);
+        /**
+         * true if spriteBatcher is ready. Everything has to work the same without it.
+         * @type {boolean}
+         */
+        this.canUseSpriteBatcher = false;
 
         /**
          * Changes every time that waiting stamps are drawn. See {@link flushStampsOfSkin}.
@@ -291,7 +294,8 @@ class RenderWebGL extends EventEmitter {
          */
         this.hasForeignDrawCalls = false;
 
-        if (this._canUseSpriteBatcher) {
+        if (SpriteBatcher.isSupported(gl)) {
+            this.spriteBatcher = new SpriteBatcher(gl);
             this._watchDrawCalls();
         }
 
@@ -1038,14 +1042,6 @@ class RenderWebGL extends EventEmitter {
         this.isDrawing = false;
     }
 
-    /** @returns {SpriteBatcher} The sprite batcher. Only use this if _canUseSpriteBatcher is true. */
-    get spriteBatcher () {
-        if (this._spriteBatcher === null) {
-            this._spriteBatcher = new SpriteBatcher(this._gl);
-        }
-        return this._spriteBatcher;
-    }
-
     /**
      * Check if SpriteBatcher will draw a drawable like _drawThese does. That is not the case if an extension replaced
      * something. Does not check effects.
@@ -1054,7 +1050,7 @@ class RenderWebGL extends EventEmitter {
      */
     canBatchDrawable (drawable) {
         return (
-            this._canUseSpriteBatcher &&
+            this.canUseSpriteBatcher &&
             this._drawThese === originals.drawThese &&
             this._shaderManager.getShader === originals.getShader &&
             this._shaderManager._buildShader === originals.buildShader &&
@@ -1085,6 +1081,10 @@ class RenderWebGL extends EventEmitter {
             return;
         }
 
+        if (!this.canUseSpriteBatcher && this.spriteBatcher !== null) {
+            this.canUseSpriteBatcher = this.spriteBatcher.isReady();
+        }
+
         // Pen blocks could be waiting. This draws them, if they are different from the last time.
         this._doExitDrawRegion();
         const isSameFrame = this.dirty === DIRTY_PEN && !this.penLayerChanged;
@@ -1113,7 +1113,7 @@ class RenderWebGL extends EventEmitter {
             framebufferHeight: gl.canvas.height,
             skipPrivateSkins: snapshotRequested
         };
-        if (this._canUseSpriteBatcher && this._drawThese === originals.drawThese) {
+        if (this.canUseSpriteBatcher && this._drawThese === originals.drawThese) {
             this._drawFrameInBatches(options);
         } else {
             this._drawThese(this._drawList, ShaderManager.DRAW_MODE.default, this._projection, options);
@@ -1137,10 +1137,11 @@ class RenderWebGL extends EventEmitter {
         const batcher = this.spriteBatcher;
         const flush = () => {
             this.isDrawing = true;
-            batcher.draw(this._projection);
+            batcher.draw(this._projection, framebufferSize);
             this.isDrawing = false;
         };
         const {framebufferWidth, framebufferHeight, skipPrivateSkins} = options;
+        const framebufferSize = [framebufferWidth, framebufferHeight];
         const nativeWidth = this._nativeSize[0];
         const nativeHeight = this._nativeSize[1];
         const scaleDiffers = framebufferWidth !== nativeWidth && framebufferHeight !== nativeHeight;

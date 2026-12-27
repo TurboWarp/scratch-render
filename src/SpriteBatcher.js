@@ -1,7 +1,6 @@
-const twgl = require('twgl.js');
-
 const ShaderManager = require('./ShaderManager');
 const StampBuffer = require('./StampBuffer');
+const log = require('./util/log');
 
 const {STAMP_BYTES, FIELDS} = StampBuffer;
 
@@ -32,10 +31,11 @@ const LINE_FLOATS = 10;
  */
 const LONG_LINE_RUN = 1000 * LINE_FLOATS;
 
-/** Parts of the shader that are only compiled if something needs them. */
-const FEATURE_LINES = 1;
-const FEATURE_COLOR = 2;
-const FEATURE_MANY_SKINS = 4;
+/**
+ * How often to wait for the shader if the browser can't tell when it is ready. {@link SpriteBatcher#isReady} is called
+ * once per frame.
+ */
+const MAX_FRAMES_TO_WAIT = 60;
 
 /** Texture units used at once. WebGL 2 guarantees that there are 16. */
 const MAX_UNITS = 16;
@@ -60,12 +60,26 @@ class SpriteBatcher {
     constructor (gl) {
         this._gl = gl;
 
-        /** Compiled shaders by features. */
-        this._programs = [];
+        /**
+         * There is just one program for everything, because compiling takes 100 ms and more with some drivers.
+         * @type {WebGLProgram|null}
+         */
+        this._program = null;
+        this._shaders = [];
+        this._isReady = false;
+        this._hasFailed = false;
+        this._framesWaited = 0;
+        this._projectionLocation = null;
+        this._stageSizeLocation = null;
+        this._skinsLocation = null;
+
+        /** Which texture unit each sampler of the shader uses. */
+        this._unitMap = new Int32Array(MAX_UNITS);
+        /** For how many units _unitMap was made. */
+        this._unitMapCount = 0;
 
         this._instances = new Float32Array(MAX_INSTANCES * INSTANCE_FLOATS);
         this._instanceCount = 0;
-        this._features = 0;
 
         /**
          * What has to be drawn, in order. For sprites: index of the first instance and number of instances.
@@ -190,7 +204,6 @@ class SpriteBatcher {
                 if ((effects & COLOR_MASK) !== 0) {
                     color = f32[word + FIELDS.COLOR];
                     effectBits |= EFFECT_COLOR;
-                    this._features |= FEATURE_COLOR;
                 }
                 if ((effects & BRIGHTNESS_MASK) !== 0) {
                     brightness = f32[word + FIELDS.BRIGHTNESS];
@@ -290,7 +303,6 @@ class SpriteBatcher {
             }
             if ((effects & COLOR_MASK) !== 0) {
                 effectBits |= EFFECT_COLOR;
-                this._features |= FEATURE_COLOR;
             }
             if ((effects & BRIGHTNESS_MASK) !== 0) {
                 effectBits |= EFFECT_BRIGHTNESS;
@@ -328,12 +340,10 @@ class SpriteBatcher {
             return;
         }
 
-        this._features |= FEATURE_LINES;
         const instances = this._instances;
         for (let i = start; i < end; i += LINE_FLOATS) {
             if (this._instanceCount === MAX_INSTANCES) {
                 flush();
-                this._features |= FEATURE_LINES;
             }
             const index = this._instanceCount++ * INSTANCE_FLOATS;
             instances[index] = lines[i + 6];
@@ -432,7 +442,6 @@ class SpriteBatcher {
     clear () {
         this._instanceCount = 0;
         this._drawCount = 0;
-        this._features = 0;
         // Don't keep textures alive.
         this._bindTextures.fill(null, 0, this._bindCount);
         this._bindCount = 0;
@@ -442,10 +451,10 @@ class SpriteBatcher {
     }
 
     /**
-     * Draw everything that was added to the current framebuffer and viewport, then forget it.
+     * Draw everything that was added to the current framebuffer and viewport, then forget it. Needs {@link isReady}.
      * This changes the current program, active texture unit, and textures.
      * @param {module:twgl/m4.Mat4} projection The projection matrix for sprites
-     * @param {Array<number>} [stageSize] Size of the framebuffer. Only needed for lines.
+     * @param {Array<number>} stageSize Width and height of the framebuffer
      * @param {function} [drawLines] Called with start and end to draw a long run of lines. It can change the program.
      */
     draw (projection, stageSize, drawLines) {
@@ -519,20 +528,17 @@ class SpriteBatcher {
      */
     _enter (projection, stageSize, units) {
         const gl = this._gl;
-        const program = this._getProgram(this._features | (units > 1 ? FEATURE_MANY_SKINS : 0));
-        gl.useProgram(program.program);
-        gl.uniformMatrix4fv(program.projection, false, projection);
-        if (program.stageSize) {
-            gl.uniform2f(program.stageSize, stageSize[0], stageSize[1]);
-        }
-        if (program.units !== units && units !== 0) {
+        gl.useProgram(this._program);
+        gl.uniformMatrix4fv(this._projectionLocation, false, projection);
+        gl.uniform2f(this._stageSizeLocation, stageSize[0], stageSize[1]);
+        if (this._unitMapCount !== units) {
             // Units that aren't used could have no texture, or the one that we are drawing to.
-            program.unitMap.fill(0);
+            this._unitMap.fill(0);
             for (let i = 0; i < units; i++) {
-                program.unitMap[i] = i;
+                this._unitMap[i] = i;
             }
-            gl.uniform1iv(program.skins, program.unitMap);
-            program.units = units;
+            gl.uniform1iv(this._skinsLocation, this._unitMap);
+            this._unitMapCount = units;
         }
         gl.bindVertexArray(this._vao);
         // Drawing lines or creating a texture could have changed this.
@@ -555,46 +561,68 @@ class SpriteBatcher {
     }
 
     /**
-     * @param {number} features Bitmask of FEATURE_*
-     * @returns {object} The program and the locations of its uniforms
-     * @private
+     * Compiling the shader takes a while, so that happens in the background. Call this once per frame. The first call
+     * starts it.
+     * @returns {boolean} true if {@link draw} can be used.
      */
-    _getProgram (features) {
-        if (this._programs[features]) {
-            return this._programs[features];
+    isReady () {
+        if (this._isReady || this._hasFailed) {
+            return this._isReady;
         }
 
         const gl = this._gl;
-        const skinCount = (features & FEATURE_MANY_SKINS) ? MAX_UNITS : 1;
-        const defines = [
-            '#version 300 es',
-            `#define SKIN_COUNT ${skinCount}`,
-            (features & FEATURE_LINES) ? '#define ENABLE_lines' : '',
-            (features & FEATURE_COLOR) ? '#define ENABLE_color' : '',
-            ''
-        ].join('\n');
+        if (this._program === null) {
+            this._startCompiling();
+            return false;
+        }
+
+        const extension = gl.getExtension('KHR_parallel_shader_compile');
+        const isDone = extension ?
+            gl.getProgramParameter(this._program, extension.COMPLETION_STATUS_KHR) :
+            ++this._framesWaited >= MAX_FRAMES_TO_WAIT;
+        if (!isDone && !gl.isContextLost()) {
+            return false;
+        }
+
+        if (!gl.getProgramParameter(this._program, gl.LINK_STATUS)) {
+            // Everything can also be drawn without this, so it's not a reason to stop.
+            this._hasFailed = true;
+            log.error('Could not compile batch shader', ...this._shaders.map(i => gl.getShaderInfoLog(i)));
+            return false;
+        }
+        this._projectionLocation = gl.getUniformLocation(this._program, 'u_projectionMatrix');
+        this._stageSizeLocation = gl.getUniformLocation(this._program, 'u_stageSize');
+        this._skinsLocation = gl.getUniformLocation(this._program, 'u_skins[0]');
+        this._isReady = true;
+        return true;
+    }
+
+    /**
+     * @private
+     */
+    _startCompiling () {
         const cases = [];
-        for (let i = 0; i < skinCount; i++) {
+        for (let i = 0; i < MAX_UNITS; i++) {
             cases.push(`case ${i}: return textureLod(u_skins[${i}], texCoord, 0.0);`);
         }
-        const vertexShader = defines + require('./shaders/batch.vert?raw');
-        const fragmentShader = defines + require('./shaders/batch.frag?raw').replace('SKIN_CASES', cases.join('\n'));
+        const defines = `#version 300 es\n#define SKIN_COUNT ${MAX_UNITS}\n`;
+        const fragmentShader = require('./shaders/batch.frag?raw').replace('SKIN_CASES', cases.join('\n'));
 
-        const program = twgl.createProgram(gl, [vertexShader, fragmentShader]);
-        if (!program) {
-            throw new Error(`Failed to compile batch shader (features ${features})`);
-        }
-        const info = {
-            program,
-            projection: gl.getUniformLocation(program, 'u_projectionMatrix'),
-            stageSize: gl.getUniformLocation(program, 'u_stageSize'),
-            skins: gl.getUniformLocation(program, 'u_skins[0]'),
-            unitMap: new Int32Array(skinCount),
-            // All samplers use unit 0 by default.
-            units: skinCount === 1 ? 1 : 0
+        const gl = this._gl;
+        const compile = (type, source) => {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, defines + source);
+            gl.compileShader(shader);
+            return shader;
         };
-        this._programs[features] = info;
-        return info;
+        this._shaders = [
+            compile(gl.VERTEX_SHADER, require('./shaders/batch.vert?raw')),
+            compile(gl.FRAGMENT_SHADER, fragmentShader)
+        ];
+        this._program = gl.createProgram();
+        this._shaders.forEach(i => gl.attachShader(this._program, i));
+        // Don't ask for any result here because that would wait for it.
+        gl.linkProgram(this._program);
     }
 }
 

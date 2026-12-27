@@ -3,9 +3,7 @@
 precision highp float;
 
 uniform mat4 u_projectionMatrix;
-#ifdef ENABLE_lines
 uniform vec2 u_stageSize;
-#endif // ENABLE_lines
 
 layout(location = 0) in vec2 a_position;
 layout(location = 1) in vec4 a_shape;
@@ -22,7 +20,6 @@ void main() {
 	v_info = a_info;
 	v_look = a_look;
 
-	#ifdef ENABLE_lines
 	if (a_info.w < 0.0) {
 		// See DRAW_MODE_line in sprite.vert for explanations.
 		float thickness = a_info.x;
@@ -45,7 +42,6 @@ void main() {
 		gl_Position = vec4(position, 0, 1);
 		return;
 	}
-	#endif // ENABLE_lines
 
 	mat4 modelMatrix = mat4(
 		a_shape.x, a_shape.y, 0.0, 0.0,

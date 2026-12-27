@@ -11,7 +11,6 @@ out vec4 fragColor;
 
 const float epsilon = 1e-3;
 
-#ifdef ENABLE_color
 // These are explained in sprite.frag.
 vec3 convertRGB2HSV(vec3 rgb)
 {
@@ -41,25 +40,18 @@ vec3 convertHSV2RGB(vec3 hsv)
 	float c = hsv.z * hsv.y;
 	return rgb * c + hsv.z - c;
 }
-#endif // ENABLE_color
-
 // textureLod() instead of texture(): derivatives do not exist inside of branches, so with texture() some drivers
 // read all of the textures for every pixel. There are no mipmaps, so the result is the same.
 vec4 readSkin(int slot, vec2 texCoord)
 {
-	#if SKIN_COUNT == 1
-	return textureLod(u_skins[0], texCoord, 0.0);
-	#else
 	switch (slot) {
 SKIN_CASES
 	}
 	return vec4(0.0);
-	#endif
 }
 
 void main()
 {
-	#ifdef ENABLE_lines
 	if (v_info.w < 0.0) {
 		float d = ((v_texCoord.x - clamp(v_texCoord.x, 0.0, v_info.y)) * 0.5) + 0.5;
 		float line = distance(vec2(0.5), vec2(d, v_texCoord.y)) * 2.0;
@@ -67,7 +59,6 @@ void main()
 		fragColor = v_look * clamp(1.0 - line, 0.0, 1.0);
 		return;
 	}
-	#endif // ENABLE_lines
 
 	int effects = int(v_info.w);
 	fragColor = readSkin(int(v_info.z), v_texCoord);
@@ -76,7 +67,6 @@ void main()
 	if ((effects & 3) != 0) {
 		fragColor.rgb = clamp(fragColor.rgb / (fragColor.a + epsilon), 0.0, 1.0);
 
-		#ifdef ENABLE_color
 		if ((effects & 1) != 0) {
 			vec3 hsv = convertRGB2HSV(fragColor.xyz);
 			const float minLightness = 0.11 / 2.0;
@@ -87,7 +77,6 @@ void main()
 			if (hsv.x < 0.0) hsv.x += 1.0;
 			fragColor.rgb = convertHSV2RGB(hsv);
 		}
-		#endif // ENABLE_color
 
 		if ((effects & 2) != 0) {
 			fragColor.rgb = clamp(fragColor.rgb + vec3(v_look.y), vec3(0), vec3(1));
