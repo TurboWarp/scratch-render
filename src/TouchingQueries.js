@@ -16,6 +16,7 @@ const TextBubbleSkin = require('./TextBubbleSkin');
  * - The shape of a drawable while it moves around
  * - The bounds of all other drawables
  * - The colors of the pixels behind a drawable, for when it moves around in front of something that stays the same
+ * - Where groups of drawables that stay the same are
  * - All colors that a large drawable is touching, for scripts that ask for many of them at the same place
  *
  * To know whether something changed there are:
@@ -66,6 +67,20 @@ const FLOATING_POINT_ERROR_ALLOWANCE = 1e-6;
 
 /** If a drawable is larger than this, pixels outside of its bounds could have a color because of rounding. */
 const MAX_EXACT_SIZE = 1e5;
+
+/** If a drawable moves in equal steps, find out the colors in up to this many of its next places at once. */
+const MAX_LOOK_AHEAD = 64;
+
+/** Only do that if there are at most this many pixels per place. */
+const MAX_LOOK_AHEAD_AREA = 64;
+
+/** How many groups of drawables to remember a Mask for */
+const MAX_MASKS = 6;
+
+// Values in Mask#pixels, along with UNKNOWN
+const EMPTY = 1;
+const FULL = 2;
+const AMBIGUOUS_MASK = 3;
 
 // Special values in Scene#codes. Others are color codes + 1.
 const UNKNOWN = 0;
@@ -347,6 +362,23 @@ class Shape {
     }
 
     /**
+     * Where Silhouette#colorAtNearest gets the color of a pixel from. Call prepare() first, and only use this if isSimple.
+     * @param {number} x
+     * @param {number} y
+     * @returns {number} Index in this.data, or -1 if the pixel is outside
+     */
+    getPixel (x, y) {
+        let localX = Math.fround(0.5 - ((x * this.i0) + (y * this.i4) + this.i12));
+        let localY = Math.fround(((x * this.i1) + (y * this.i5) + this.i13) + 0.5);
+        if (Math.abs(localX) < FLOATING_POINT_ERROR_ALLOWANCE) localX = 0;
+        if (Math.abs(localY) < FLOATING_POINT_ERROR_ALLOWANCE) localY = 0;
+        if (!(localX >= 0 && localY >= 0 && localX <= 1 && localY <= 1)) return -1;
+        const column = Math.floor(localX * (this.width - 1));
+        const row = Math.floor(localY * (this.height - 1));
+        return ((row * this.width) + column) * 4;
+    }
+
+    /**
      * Whether the color of a pixel is close enough to the mask, see maskMatches() in RenderWebGL. Call prepare() first.
      * @param {number} x
      * @param {number} y
@@ -355,16 +387,10 @@ class Shape {
      */
     matchesMask (x, y, mask) {
         if (this.hasPlainColors) {
-            let localX = Math.fround(0.5 - ((x * this.i0) + (y * this.i4) + this.i12));
-            let localY = Math.fround(((x * this.i1) + (y * this.i5) + this.i13) + 0.5);
-            if (Math.abs(localX) < FLOATING_POINT_ERROR_ALLOWANCE) localX = 0;
-            if (Math.abs(localY) < FLOATING_POINT_ERROR_ALLOWANCE) localY = 0;
-            if (!(localX >= 0 && localY >= 0 && localX <= 1 && localY <= 1)) return false;
+            const start = this.getPixel(x, y);
+            if (start === -1) return false;
             // See getColor4b() in Silhouette
-            const {data, width} = this;
-            const column = Math.floor(localX * (width - 1));
-            const row = Math.floor(localY * (this.height - 1));
-            const start = ((row * width) + column) * 4;
+            const {data} = this;
             const alpha = data[start + 3] / 255;
             __color[0] = data[start] * alpha;
             __color[1] = data[start + 1] * alpha;
@@ -465,6 +491,14 @@ class Scene {
         this._outerBounds = new Float64Array(64);
         /** Argument of sampleColor4b() */
         this._layersThere = [];
+        /** @type {Shape[]} */
+        this._shapes = [];
+        /** @type {boolean[]} Whether Shape#prepare was called */
+        this._arePrepared = [];
+        /** Getting colors has no effect on anything else. */
+        this.canLookAhead = true;
+        /** Code of the color where nothing is + 1 */
+        this._backgroundCode = 0;
 
         // The stage
         this._background = [-1, -1, -1, -1];
@@ -504,6 +538,7 @@ class Scene {
         this.isUnknown = false;
         this._updateStage();
 
+        this.canLookAhead = true;
         const oldExcluded = this.excluded;
         this.excluded = excluded;
         const {drawables} = this;
@@ -526,6 +561,10 @@ class Scene {
                 if (!this._allowPrivateSkinAccess && candidate.skin.private) continue;
                 // Draws waiting lines, and gets the pixels if they are different now.
                 if (candidate.skin instanceof PenSkin) prepareCandidate(candidate);
+                // The first pixel with this effect can make a larger silhouette.
+                if ((candidate.enabledEffects & ShaderManager.EFFECT_INFO.pixelate.mask) !== 0) {
+                    this.canLookAhead = false;
+                }
             }
 
             const isOld = count < oldCount && drawables[count] === candidate;
@@ -548,6 +587,8 @@ class Scene {
                     if (isSame && this._stateVersions[count] !== -1) this._forget(count);
                     this._stateVersions[count] = stateVersion;
                     this._silhouetteVersions[count] = silhouetteVersion;
+                    this._shapes[count] = getShape(candidate);
+                    this._arePrepared[count] = false;
                     this._setBounds(count, candidate);
                     if (isSame) this._forget(count);
                 }
@@ -594,7 +635,11 @@ class Scene {
                 isSame = false;
             }
         }
-        if (!isSame) this._forgetAll();
+        if (!isSame) {
+            this._forgetAll();
+            this._layersThere.length = 0;
+            this._backgroundCode = colorCode(renderer.sampleColor4b(__point, this._layersThere, __color)) + 1;
+        }
     }
 
     /**
@@ -679,12 +724,62 @@ class Scene {
     }
 
     /**
+     * Usually nothing is transparent, so only one drawable matters.
+     * @param {number} x
+     * @param {number} y
+     * @returns {number} Code of the color there + 1, or UNKNOWN if it's more complicated
+     */
+    _sampleQuickly (x, y) {
+        const {drawables, bounds, _outerBounds: outer, _shapes: shapes, _arePrepared: arePrepared} = this;
+        const count = drawables.length;
+        for (let i = 0; i < count; i++) {
+            const start = i * 4;
+            if (x < outer[start] || x > outer[start + 1] || y < outer[start + 2] || y > outer[start + 3]) continue;
+            if (drawables[i] === this.excluded) continue;
+            if (
+                x < bounds[start] || x > bounds[start + 1] || y < bounds[start + 2] || y > bounds[start + 3]
+            ) return UNKNOWN;
+            const shape = shapes[i];
+            if (!arePrepared[i]) {
+                shape.updateMatrix();
+                shape.prepare();
+                arePrepared[i] = true;
+            }
+            if (!shape.isSimple || shape.drawable.enabledEffects !== 0) return UNKNOWN;
+            const at = shape.getPixel(x, y);
+            if (at === -1) continue;
+            const {data} = shape;
+            const alpha = data[at + 3];
+            if (alpha === 255) {
+                return (
+                    ((data[at] & 0b11111000) << 6) | ((data[at + 1] & 0b11111000) << 1) | (data[at + 2] >> 4)
+                ) + 1;
+            }
+            // The colors matter for the pen layer because they are premultiplied.
+            if (alpha !== 0 || data[at] !== 0 || data[at + 1] !== 0 || data[at + 2] !== 0) return UNKNOWN;
+        }
+        return this._backgroundCode;
+    }
+
+    /**
+     * Prepare for using more rows of this.codes.
+     * @param {number} bottom
+     * @param {number} top
+     */
+    useRows (bottom, top) {
+        this._firstRow = Math.min(this._firstRow, bottom - this.bottom);
+        this._lastRow = Math.max(this._lastRow, top - this.bottom);
+    }
+
+    /**
      * @param {number} x
      * @param {number} y
      * @returns {number} Code of the color there + 1, or AMBIGUOUS
      */
     sample (x, y) {
         const {drawables, bounds, _outerBounds: outer, _layersThere: layers} = this;
+        const quick = this._sampleQuickly(x, y);
+        if (quick !== UNKNOWN) return quick;
         __point[0] = x;
         __point[1] = y;
         let count = 0;
@@ -706,6 +801,128 @@ class Scene {
         }
         layers.length = count;
         return colorCode(this._renderer.sampleColor4b(__point, layers, __color)) + 1;
+    }
+}
+
+/**
+ * The pixels of the stage where at least one drawable of a group is.
+ */
+class Mask {
+    constructor () {
+        /** @type {Drawable[]} */
+        this.drawables = [];
+        /** @type {number[]} */
+        this._stateVersions = [];
+        /** @type {number[]} */
+        this._silhouetteVersions = [];
+        this.left = 0;
+        this.bottom = 0;
+        this.width = 0;
+        this.height = 0;
+        /** For each pixel of the stage */
+        this.pixels = new Uint8Array(0);
+        // Rows that can have something other than 0
+        this._firstRow = Infinity;
+        this._lastRow = -1;
+        this.lastUse = 0;
+    }
+
+    /**
+     * @param {Drawable[]} drawables
+     * @returns {boolean} Whether this is about the same ones
+     */
+    isFor (drawables) {
+        const count = drawables.length;
+        if (this.drawables.length !== count) return false;
+        for (let i = 0; i < count; i++) if (this.drawables[i] !== drawables[i]) return false;
+        return true;
+    }
+
+    /**
+     * Forget everything if something is different now.
+     * @param {RenderWebGL} renderer
+     * @param {Drawable[]} drawables
+     */
+    update (renderer, drawables) {
+        const count = drawables.length;
+        const left = Math.floor(renderer._xLeft);
+        const bottom = Math.floor(renderer._yBottom);
+        const width = Math.ceil(renderer._xRight) - left + 1;
+        const height = Math.ceil(renderer._yTop) - bottom + 1;
+        let isSame = (
+            this.drawables.length === count &&
+            this.left === left && this.bottom === bottom && this.width === width && this.height === height
+        );
+        this.drawables.length = count;
+        for (let i = 0; i < count; i++) {
+            const drawable = drawables[i];
+            const silhouetteVersion = drawable.skin._silhouette.version;
+            if (
+                this.drawables[i] !== drawable || this._stateVersions[i] !== drawable.stateVersion ||
+                this._silhouetteVersions[i] !== silhouetteVersion
+            ) {
+                isSame = false;
+                this.drawables[i] = drawable;
+                this._stateVersions[i] = drawable.stateVersion;
+                this._silhouetteVersions[i] = silhouetteVersion;
+            }
+        }
+        if (isSame) return;
+        this.left = left;
+        this.bottom = bottom;
+        this.width = width;
+        this.height = height;
+        if (this.pixels.length !== width * height) {
+            this.pixels = new Uint8Array(width * height);
+        } else if (this._firstRow <= this._lastRow) {
+            this.pixels.fill(UNKNOWN, this._firstRow * width, (this._lastRow + 1) * width);
+        }
+        this._firstRow = Infinity;
+        this._lastRow = -1;
+    }
+
+    /**
+     * Prepare for using some of the pixels.
+     * @param {number} left
+     * @param {number} right
+     * @param {number} bottom
+     * @param {number} top
+     * @returns {boolean} false if some of them have no place there
+     */
+    use (left, right, bottom, top) {
+        if (
+            left < this.left || right >= this.left + this.width ||
+            bottom < this.bottom || top >= this.bottom + this.height
+        ) return false;
+        this._firstRow = Math.min(this._firstRow, bottom - this.bottom);
+        this._lastRow = Math.max(this._lastRow, top - this.bottom);
+        return true;
+    }
+
+    /**
+     * @param {number} x
+     * @param {number} y
+     * @returns {number} EMPTY, FULL, or AMBIGUOUS_MASK if something is only there outside of its bounds
+     */
+    look (x, y) {
+        const {drawables} = this;
+        let result = EMPTY;
+        for (let i = 0; i < drawables.length; i++) {
+            const drawable = drawables[i];
+            const {left, right, bottom, top} = drawable.touchingBounds;
+            const isInside = x >= left && x <= right && y >= bottom && y <= top;
+            const shape = drawable.touchingShape;
+            // Without a convex hull, nothing is outside of the bounds.
+            if (!isInside && !shape.hasHull && shape.isUsual && shape.halfWidth + shape.halfHeight < MAX_EXACT_SIZE) {
+                continue;
+            }
+            shape.prepare();
+            if (shape.isTouching(x, y)) {
+                if (isInside) return FULL;
+                result = AMBIGUOUS_MASK;
+            }
+        }
+        return result;
     }
 }
 
@@ -777,6 +994,18 @@ class TouchingQueries {
         this._ownBounds = new Rectangle();
         /** @type {Shape[]} */
         this._otherShapes = [];
+
+        // See _lookAhead()
+        this._lastLeft = 0;
+        this._lastBottom = 0;
+        this._stepX = 0;
+        this._stepY = 0;
+        this._steps = 1;
+
+        /** @type {Mask[]} */
+        this._masks = [];
+        /** @type {Drawable[]} */
+        this._group = [];
 
         this._pixels = new Uint8Array(0);
         this._pixels32 = new Uint32Array(0);
@@ -928,6 +1157,10 @@ class TouchingQueries {
         const canRemember = scene.use(bounds);
         const {codes, width} = scene;
         const wanted = code + 1;
+        let isNew = false;
+        let isTouching = false;
+         
+        search:
         for (let y = bottom; y <= top; y++) {
             const start = ((y - scene.bottom) * width) - scene.left;
             for (let x = left; x <= right; x++) {
@@ -937,7 +1170,10 @@ class TouchingQueries {
                 if (mask === -1 ? !shape.isTouching(x, y) : !shape.matchesMask(x, y, mask)) continue;
                 if (found === UNKNOWN) {
                     found = scene.sample(x, y);
-                    if (canRemember) codes[start + x] = found;
+                    if (canRemember) {
+                        codes[start + x] = found;
+                        isNew = true;
+                    }
                 }
                 if (found === AMBIGUOUS) {
                     if (!hasCandidates) {
@@ -948,10 +1184,68 @@ class TouchingQueries {
                     if (x < area.left || x > area.right || y < area.bottom || y > area.top) continue;
                     found = this._sample(this._hits, x, y);
                 }
-                if (found === wanted) return true;
+                if (found === wanted) {
+                    isTouching = true;
+                     
+                    break search;
+                }
             }
         }
-        return false;
+        if (isNew) this._lookAhead(shape, left, right, bottom, top, mask);
+        return isTouching;
+    }
+
+    /**
+     * A drawable was somewhere new. If it moves in equal steps, find out the colors in its next places.
+     * @param {Shape} shape
+     * @param {number} left
+     * @param {number} right
+     * @param {number} bottom
+     * @param {number} top
+     * @param {number} mask
+     */
+    _lookAhead (shape, left, right, bottom, top, mask) {
+        const stepX = left - this._lastLeft;
+        const stepY = bottom - this._lastBottom;
+        if (stepX === 0 && stepY === 0) return;
+        const isSameStep = stepX === this._stepX && stepY === this._stepY;
+        this._stepX = stepX;
+        this._stepY = stepY;
+        this._lastLeft = left;
+        this._lastBottom = bottom;
+        if (!isSameStep) {
+            this._steps = 1;
+            return;
+        }
+        const scene = this._scene;
+        const area = (right - left + 1) * (top - bottom + 1);
+        if (!scene.canLookAhead || area > MAX_LOOK_AHEAD_AREA) return;
+        this._steps = Math.min(this._steps * 2, MAX_LOOK_AHEAD);
+
+        const {codes, width, height} = scene;
+        let last = 0;
+        for (let y = bottom; y <= top; y++) {
+            for (let x = left; x <= right; x++) {
+                if (mask === -1 ? !shape.isTouching(x, y) : !shape.matchesMask(x, y, mask)) continue;
+                for (let i = 1; i <= this._steps; i++) {
+                    const column = x + (stepX * i) - scene.left;
+                    const row = y + (stepY * i) - scene.bottom;
+                    if (column < 0 || column >= width || row < 0 || row >= height) break;
+                    if (i > last) last = i;
+                    const index = (row * width) + column;
+                    if (codes[index] === UNKNOWN) codes[index] = scene.sample(column + scene.left, row + scene.bottom);
+                }
+            }
+        }
+        const otherBottom = bottom + (stepY * last);
+        const otherTop = top + (stepY * last);
+        scene.useRows(
+            Math.max(scene.bottom, Math.min(bottom, otherBottom)),
+            Math.min(scene.bottom + height - 1, Math.max(top, otherTop))
+        );
+        // The next new place should be right after these.
+        this._lastLeft = left + (stepX * last);
+        this._lastBottom = bottom + (stepY * last);
     }
 
     /**
@@ -1189,6 +1483,8 @@ class TouchingQueries {
 
         const others = this._otherShapes;
         const own = this._ownBounds;
+        const group = this._group;
+        group.length = 0;
         let count = 0;
         let left = Infinity;
         let right = -Infinity;
@@ -1202,7 +1498,9 @@ class TouchingQueries {
             if (kind === KIND_IGNORED) continue;
             if (kind === KIND_UNKNOWN) return null;
             const bounds = candidate.touchingBounds;
-            if (own.intersects(bounds) && (renderer.allowPrivateSkinAccess || !candidate.skin.private)) {
+            if (!renderer.allowPrivateSkinAccess && candidate.skin.private) continue;
+            group.push(candidate);
+            if (own.intersects(bounds)) {
                 left = Math.min(left, Math.max(own.left, bounds.left));
                 right = Math.max(right, Math.min(own.right, bounds.right));
                 bottom = Math.min(bottom, Math.max(own.bottom, bounds.bottom));
@@ -1214,15 +1512,50 @@ class TouchingQueries {
         for (let i = 0; i < count; i++) others[i].prepare();
         shape.prepare();
 
+        // Checking whether anything in the group changed takes longer than looking at a few pixels.
+        const isLarge = (right - left + 1) * (top - bottom + 1) > group.length;
+        const mask = isLarge ? this._getMask(group) : null;
+        const canRemember = mask !== null && mask.use(left, right, bottom, top);
         for (let y = bottom; y <= top; y++) {
+            const start = canRemember ? ((y - mask.bottom) * mask.width) - mask.left : 0;
             for (let x = left; x <= right; x++) {
+                let found = canRemember ? mask.pixels[start + x] : AMBIGUOUS_MASK;
+                if (found === EMPTY) continue;
                 if (!shape.isTouching(x, y)) continue;
-                for (let i = 0; i < count; i++) {
-                    if (others[i].isTouching(x, y)) return true;
+                if (found === UNKNOWN) {
+                    found = mask.look(x, y);
+                    mask.pixels[start + x] = found;
+                }
+                if (found === FULL) return true;
+                if (found === AMBIGUOUS_MASK) {
+                    for (let i = 0; i < count; i++) if (others[i].isTouching(x, y)) return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * @param {Drawable[]} group updateCandidate() was called for these.
+     * @returns {Mask}
+     */
+    _getMask (group) {
+        let oldest = null;
+        for (const mask of this._masks) {
+            if (mask.isFor(group)) {
+                mask.lastUse = ++this._uses;
+                mask.update(this._renderer, group);
+                return mask;
+            }
+            if (oldest === null || mask.lastUse < oldest.lastUse) oldest = mask;
+        }
+        if (this._masks.length < MAX_MASKS) {
+            oldest = new Mask();
+            this._masks.push(oldest);
+        }
+        oldest.lastUse = ++this._uses;
+        oldest.update(this._renderer, group);
+        return oldest;
     }
 }
 
