@@ -2221,7 +2221,9 @@ class RenderWebGL extends EventEmitter {
      */
     hasNormalFencing () {
         return this.getFencedPositionOfDrawable === originalGetFencedPosition &&
-            [Skin, SVGSkin, BitmapSkin].every(i => Drawable.hasNormalFenceBounds(i.prototype));
+            Drawable.hasNormalFenceBounds(Skin.prototype) &&
+            Drawable.hasNormalFenceBounds(SVGSkin.prototype) &&
+            Drawable.hasNormalFenceBounds(BitmapSkin.prototype);
     }
 
     /**
