@@ -149,6 +149,8 @@ const EMPTY = 1;
 const FULL = 2;
 const AMBIGUOUS_MASK = 3;
 
+const GHOST = ShaderManager.EFFECT_INFO.ghost.mask;
+
 // Special values in Scene#codes. Others are color codes + 1.
 const UNKNOWN = 0;
 /** The color depends on which drawables are candidates. */
@@ -597,7 +599,7 @@ class Scene {
         /** Four numbers for each of them: left, right, bottom, top */
         this.bounds = new Float64Array(64);
         /** Same, but nothing is visible outside of these. The others come from the convex hull, which isn't exact. */
-        this._outerBounds = new Float64Array(64);
+        this.outerBounds = new Float64Array(64);
         /** Argument of sampleColor4b() */
         this._layersThere = [];
         /** @type {Shape[]} */
@@ -628,6 +630,45 @@ class Scene {
         // Rows that can have something other than 0
         this._firstRow = Infinity;
         this._lastRow = -1;
+
+        /** Goes up when getLayers() or anything else that sampling depends on could be different */
+        this.revision = 0;
+    }
+
+    /**
+     * Everything that is needed for doing the same as _sampleQuickly() somewhere else. Call useRows() before changing
+     * this.codes there.
+     * @returns {Array<{shape: Shape, index: number, isKnown: boolean, hasGhost: boolean, ghost: number}>} Top first.
+     * index is for this.bounds and this.outerBounds. If isKnown is false, only sample() knows the color of pixels in
+     * these bounds.
+     */
+    getLayers () {
+        const result = [];
+        for (let i = 0; i < this.drawables.length; i++) {
+            const drawable = this.drawables[i];
+            if (drawable === this.excluded) continue;
+            const shape = this._shapes[i];
+            const {enabledEffects} = drawable;
+            const hasGhost = enabledEffects !== 0;
+            result.push({
+                shape,
+                index: i,
+                isKnown: this._arePrepared[i] && shape.isSimple && (enabledEffects & ~GHOST) === 0,
+                hasGhost,
+                ghost: hasGhost ? drawable.getUniforms().u_ghost : 1
+            });
+        }
+        return result;
+    }
+
+    /** @returns {number} Largest size of the drawable that asks, see allowSize() */
+    get maxSize () {
+        return this._maxSize;
+    }
+
+    /** @returns {number} */
+    get backgroundCode () {
+        return this._backgroundCode;
     }
 
     /**
@@ -645,6 +686,9 @@ class Scene {
             this._silhouetteChanges === Silhouette.changes &&
             this._allowPrivateSkinAccess === renderer.allowPrivateSkinAccess
         ) return;
+
+        // this.codes might be for another drawable now, which isn't a change of anything on the stage.
+        if (renderer.touchingListener) renderer.touchingListener.forget();
 
         this._allowPrivateSkinAccess = renderer.allowPrivateSkinAccess;
         this.isUnknown = false;
@@ -768,13 +812,13 @@ class Scene {
      */
     _setBounds (index, drawable) {
         if (this.bounds.length <= index * 4) {
-            const {bounds, _outerBounds: outer} = this;
+            const {bounds, outerBounds: outer} = this;
             this.bounds = new Float64Array(bounds.length * 2);
             this.bounds.set(bounds);
-            this._outerBounds = new Float64Array(outer.length * 2);
-            this._outerBounds.set(outer);
+            this.outerBounds = new Float64Array(outer.length * 2);
+            this.outerBounds.set(outer);
         }
-        const {bounds, _outerBounds: outer} = this;
+        const {bounds, outerBounds: outer} = this;
         const {left, right, bottom, top} = drawable.touchingBounds;
         bounds[index * 4] = left;
         bounds[(index * 4) + 1] = right;
@@ -804,7 +848,8 @@ class Scene {
      * @param {number} index
      */
     _forget (index) {
-        const {_outerBounds: outer, width} = this;
+        this.revision++;
+        const {outerBounds: outer, width} = this;
         const left = Math.max(0, outer[index * 4] - this.left);
         const right = Math.min(width - 1, outer[(index * 4) + 1] - this.left);
         const first = Math.max(this._firstRow, outer[(index * 4) + 2] - this.bottom);
@@ -820,6 +865,7 @@ class Scene {
     }
 
     _forgetAll () {
+        this.revision++;
         if (this._firstRow <= this._lastRow) {
             this.codes.fill(UNKNOWN, this._firstRow * this.width, (this._lastRow + 1) * this.width);
         }
@@ -833,6 +879,7 @@ class Scene {
      */
     allowSize (size) {
         if (size <= this._maxSize) return;
+        if (this._renderer.touchingListener) this._renderer.touchingListener.forget();
         this._maxSize = Math.max(4, 2 ** Math.ceil(Math.log2(size)));
         this._forgetAll();
     }
@@ -875,7 +922,7 @@ class Scene {
      * @returns {number} Code of the color there + 1, or UNKNOWN if it's more complicated
      */
     _sampleQuickly (x, y) {
-        const {drawables, bounds, _outerBounds: outer, _shapes: shapes, _arePrepared: arePrepared} = this;
+        const {drawables, bounds, outerBounds: outer, _shapes: shapes, _arePrepared: arePrepared} = this;
         const count = drawables.length;
         // The rounding of these arrays matters.
         const result = __blended;
@@ -896,6 +943,7 @@ class Scene {
                 shape.updateMatrix();
                 shape.prepare();
                 arePrepared[i] = true;
+                this.revision++;
             }
             if (!shape.isSimple) return UNKNOWN;
             const at = shape.getPixel(x, y);
@@ -954,7 +1002,7 @@ class Scene {
      * @returns {number} Code of the color there + 1, or AMBIGUOUS
      */
     sample (x, y) {
-        const {drawables, bounds, _outerBounds: outer, _layersThere: layers} = this;
+        const {drawables, bounds, outerBounds: outer, _layersThere: layers} = this;
         const quick = this._sampleQuickly(x, y);
         if (quick !== UNKNOWN) return quick;
         __point[0] = x;
