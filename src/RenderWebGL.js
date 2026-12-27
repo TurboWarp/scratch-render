@@ -326,6 +326,12 @@ class RenderWebGL extends EventEmitter {
         this._touchingQueries = new TouchingQueries(this);
 
         /**
+         * See setTouchingListener()
+         * @type {{forget: function(): void}|null}
+         */
+        this.touchingListener = null;
+
+        /**
          * A new number each time the size or rotation center of a skin might have changed. Text bubbles don't count.
          * @type {number}
          */
@@ -829,7 +835,7 @@ class RenderWebGL extends EventEmitter {
             return;
         }
         skin.private = true;
-        this.changes++;
+        this._noteChange();
     }
 
     /**
@@ -886,7 +892,16 @@ class RenderWebGL extends EventEmitter {
     }
     set dirty (dirty) {
         this._dirty = dirty;
-        if (dirty) this.changes++;
+        if (dirty) this._noteChange();
+    }
+
+    /**
+     * Call this when something visible changed.
+     * @private
+     */
+    _noteChange () {
+        this.changes++;
+        if (this.touchingListener) this.touchingListener.forget();
     }
 
     get _visibleDrawList () {
@@ -1049,7 +1064,7 @@ class RenderWebGL extends EventEmitter {
             const original = gl[name];
             gl[name] = (...args) => {
                 if (!this.isDrawing) {
-                    this.changes++;
+                    this._noteChange();
                     const penSkin = this._allSkins[this._penSkinId];
                     if (penSkin) {
                         penSkin.onForeignDrawCall();
@@ -1119,7 +1134,7 @@ class RenderWebGL extends EventEmitter {
         }
 
         // In case an extension changed something without telling us
-        this.changes++;
+        this._noteChange();
 
         // Pen blocks could be waiting. This draws them, if they are different from the last time.
         this._doExitDrawRegion();
@@ -1397,6 +1412,27 @@ class RenderWebGL extends EventEmitter {
             }
         }
         return false;
+    }
+
+    /**
+     * For those who want to answer questions like isTouchingColor() by themselves.
+     * @param {{forget: function(): void}|null} listener forget() is called when results of getTouchingState() are
+     * outdated. This can be very often, so it should only take note of that.
+     * @param {function(number): Uint16Array} allocate Makes the array for the colors of the background, with zeros. It is
+     * called again with the same length if the array was detached. Then it should return one with the old contents.
+     */
+    setTouchingListener (listener, allocate) {
+        this.touchingListener = listener;
+        this._touchingQueries.useMemory(allocate);
+    }
+
+    /**
+     * @param {number} drawableID isTouchingColor() was just called for it.
+     * @returns {object|null} See TouchingQueries#getState. null if only isTouchingColor() can answer other questions.
+     */
+    getTouchingState (drawableID) {
+        if (this._debugCanvas || this.isTouchingColor !== originalIsTouchingColor) return null;
+        return this._touchingQueries.getState(this._allDrawables[drawableID]);
     }
 
     _getMaxPixelsForCPU () {
@@ -2192,7 +2228,7 @@ class RenderWebGL extends EventEmitter {
      * @private
      */
     _setPenDirty () {
-        this.changes++;
+        this._noteChange();
         if (!this.dirty) {
             this.dirty = DIRTY_PEN;
         }
@@ -2816,6 +2852,7 @@ RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreen
 
 // See hasNormalFencing and canDrawPenLines
 const originalGetFencedPosition = RenderWebGL.prototype.getFencedPositionOfDrawable;
+const originalIsTouchingColor = RenderWebGL.prototype.isTouchingColor;
 const originalPenLine = RenderWebGL.prototype.penLine;
 const originalPenPoint = RenderWebGL.prototype.penPoint;
 

@@ -191,10 +191,20 @@ class Drawable {
      */
     setTransformDirty () {
         this.stateVersion++;
-        this.shapeVersion++;
+        this._shapeChanged();
         this._transformDirty = true;
         this._inverseTransformDirty = true;
         this._transformedHullDirty = true;
+    }
+
+    _shapeChanged () {
+        this.shapeVersion++;
+        this._tellTouchingListener();
+    }
+
+    _tellTouchingListener () {
+        const {touchingListener} = this._renderer;
+        if (touchingListener) touchingListener.forget();
     }
 
     /**
@@ -282,6 +292,7 @@ class Drawable {
             this._setRendererDirty();
             // Like setTransformDirty(), but it still has the same shape.
             this.stateVersion++;
+            this._tellTouchingListener();
             this._transformDirty = true;
             this._inverseTransformDirty = true;
             this._transformedHullDirty = true;
@@ -398,7 +409,7 @@ class Drawable {
      */
     updateEffect (effectName, rawValue) {
         this.stateVersion++;
-        this.shapeVersion++;
+        this._shapeChanged();
         this._setRendererDirty();
         const effectInfo = ShaderManager.EFFECT_INFO[effectName];
         if (rawValue) {
@@ -660,7 +671,7 @@ class Drawable {
      */
     setConvexHullDirty () {
         this.stateVersion++;
-        this.shapeVersion++;
+        this._shapeChanged();
         this._convexHullDirty = true;
     }
 
@@ -671,7 +682,7 @@ class Drawable {
     setConvexHullPoints (points) {
         // The bounds are better now, so touching blocks can have other results.
         this.stateVersion++;
-        this.shapeVersion++;
+        this._shapeChanged();
         this._renderer.changes++;
         this.ownChanges++;
         this._convexHullPoints = points;

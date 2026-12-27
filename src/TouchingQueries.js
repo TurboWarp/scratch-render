@@ -474,6 +474,11 @@ class Scene {
         this.height = 0;
         /** For each pixel of the stage */
         this.codes = new Uint16Array(0);
+        /**
+         * Makes that array
+         * @type {function(number): Uint16Array}
+         */
+        this.allocate = length => new Uint16Array(length);
         // Rows that can have something other than 0
         this._firstRow = Infinity;
         this._lastRow = -1;
@@ -485,6 +490,7 @@ class Scene {
      */
     update (drawable) {
         const renderer = this._renderer;
+        if (this.codes.length !== this.width * this.height) this.codes = this.allocate(this.width * this.height);
         const excluded = drawable._visible ? drawable : null;
         const ownChanges = excluded === null ? 0 : drawable.ownChanges;
         if (
@@ -557,6 +563,11 @@ class Scene {
         this._silhouetteChanges = Silhouette.changes;
     }
 
+    /** Look at everything again the next time. */
+    forgetState () {
+        this._changes = -1;
+    }
+
     /**
      * Forget everything if the background is different now.
      */
@@ -573,7 +584,9 @@ class Scene {
             this.bottom = bottom;
             this.width = width;
             this.height = height;
-            this.codes = new Uint16Array(width * height);
+            this.codes = this.allocate(width * height);
+            this._firstRow = 0;
+            this._lastRow = height - 1;
         }
         for (let i = 0; i < 4; i++) {
             if (this._background[i] !== color[i]) {
@@ -1110,6 +1123,41 @@ class TouchingQueries {
                 colors[((pixel & 0xf8) << 6) | ((pixel >>> 7) & 0x1f0) | ((pixel >>> 20) & 0xf)] = generation;
             }
         }
+    }
+
+    /**
+     * @param {function(number): Uint16Array} allocate See RenderWebGL#setTouchingListener
+     */
+    useMemory (allocate) {
+        const scene = this._scene;
+        scene.allocate = allocate;
+        // Start again
+        scene.left = NaN;
+        scene.width = 0;
+        scene.height = 0;
+        scene.codes = new Uint16Array(0);
+        scene.excluded = null;
+        scene.forgetState();
+    }
+
+    /**
+     * Get what is needed to answer questions about a drawable, even after it moves.
+     * @param {Drawable} drawable The last question was about it.
+     * @returns {{shape: Shape, scene: Scene, maxArea: number}|null} null if that isn't possible. maxArea is for how many
+     * pixels it's allowed to do that.
+     */
+    getState (drawable) {
+        const renderer = this._renderer;
+        const shape = getShape(drawable);
+        if (
+            renderer.offscreenTouching || !shape.hasTexture || shape.textureVersion !== drawable.shapeVersion ||
+            !shape.isPrepared() || !shape.isSimple || shape.silhouetteVersion !== drawable.skin._silhouette.version
+        ) return null;
+        const scene = this._scene;
+        scene.update(drawable);
+        if (scene.isUnknown) return null;
+        const maxPixels = renderer._getMaxPixelsForCPU();
+        return {shape, scene, maxArea: Math.floor((maxPixels - 1) / (scene.drawables.length + 1))};
     }
 
     /**
