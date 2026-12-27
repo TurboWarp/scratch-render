@@ -1885,9 +1885,11 @@ class RenderWebGL extends EventEmitter {
             if (Number.isNaN(inset)) {
                 // Disable fast fencing for this drawable because it's gotten itself into a strange and invalid spot.
                 drawable._fenceReach = -Infinity;
+                drawable._fenceReachChanged();
             } else if (drawable._fenceReach === -Infinity) {
                 // It went somewhere normal. Allow fast fencing again.
                 drawable._fenceReach = drawable._calculateFenceReach();
+                drawable._fenceReachChanged();
             }
         }
 
@@ -1942,6 +1944,33 @@ class RenderWebGL extends EventEmitter {
         this.dirty = true;
         const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
         skin.drawLine(penAttributes, x0, y0, x1, y1);
+    }
+
+    /**
+     * Draw many lines on a pen layer.
+     * @param {int} penSkinID - the unique ID of a Pen Skin.
+     * @param {Float32Array} lines - buffer with lines in the format of PenSkin's attribute_data.
+     * @param {number} start - index where the first line starts.
+     * @param {number} end - index where the last line ends.
+     */
+    penLines (penSkinID, lines, start, end) {
+        this.dirty = true;
+        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
+        skin.drawLines(lines, start, end);
+    }
+
+    /**
+     * @param {int} penSkinID - the unique ID of a Pen Skin. Does not need to exist.
+     * @returns {boolean} true if penLines can be used instead of penLine and penPoint. false if an extension replaced
+     * one of the functions that would not be called anymore.
+     */
+    canDrawPenLines (penSkinID) {
+        const skin = this._allSkins[penSkinID];
+        return this.penLine === originalPenLine &&
+            this.penPoint === originalPenPoint &&
+            PenSkin.prototype.drawLine === PenSkin.originalDrawLine &&
+            PenSkin.prototype.drawPoint === PenSkin.originalDrawPoint &&
+            (!skin || (skin.drawLine === PenSkin.originalDrawLine && skin.drawPoint === PenSkin.originalDrawPoint));
     }
 
     /**
@@ -2442,6 +2471,10 @@ class RenderWebGL extends EventEmitter {
 
 // :3
 RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreenSpace;
+
+// See canDrawPenLines
+const originalPenLine = RenderWebGL.prototype.penLine;
+const originalPenPoint = RenderWebGL.prototype.penPoint;
 
 /**
  * Values for setUseGPU()

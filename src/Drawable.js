@@ -138,6 +138,12 @@ class Drawable {
         this._fenceReach = -Infinity;
 
         /**
+         * For those who remember the result of getFenceReach(). onFenceReachChanged() is called when it is outdated.
+         * @type {{onFenceReachChanged: function(): void}|null}
+         */
+        this.fenceReachListener = null;
+
+        /**
          * If false, this drawable will be ignored by pick() by default.
          * The drawable may still be considered by pick() if its ID is explicitly given to pick().
          */
@@ -259,6 +265,23 @@ class Drawable {
     }
 
     /**
+     * Same as isProvablyUnfenced for those who want to check many positions by themselves.
+     * @returns {number} Maximum distance past the edges of the stage where fencing provably won't happen.
+     */
+    getFenceReach () {
+        if (this._skinScaleDirty) {
+            this._updateSkinScale();
+        }
+        return this._fenceReach;
+    }
+
+    _fenceReachChanged () {
+        if (this.fenceReachListener !== null) {
+            this.fenceReachListener.onFenceReachChanged();
+        }
+    }
+
+    /**
      * Update the direction if it is different. Marks the transform as dirty.
      * @param {number} direction A new direction.
      */
@@ -284,6 +307,7 @@ class Drawable {
             this._rotationCenterDirty = true;
             this._skinScaleDirty = true;
             this.setTransformDirty();
+            this._fenceReachChanged();
         }
     }
 
@@ -776,6 +800,7 @@ class Drawable {
         this._skinScaleDirty = true;
         this.setConvexHullDirty();
         this.setTransformDirty();
+        this._fenceReachChanged();
     }
 
     /**

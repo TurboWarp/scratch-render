@@ -281,6 +281,47 @@ class PenSkin extends Skin {
     }
 
     /**
+     * Draw lines that somebody else already converted to the format of attribute_data.
+     * This does exactly the same as calling drawLine for each of them.
+     * @param {Float32Array} lines - buffer with lines.
+     * @param {number} start - index where the first line starts.
+     * @param {number} end - index where the last line ends.
+     */
+    drawLines (lines, start, end) {
+        this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
+
+        if (this.instancedRendering) {
+            while (start < end) {
+                if (this.attribute_index + PEN_ATTRIBUTE_STRIDE > PEN_ATTRIBUTE_BUFFER_SIZE) {
+                    this._flushLines();
+                }
+                const index = this.attribute_index;
+                const count = Math.min(end - start, PEN_ATTRIBUTE_BUFFER_SIZE - index);
+                const data = this.attribute_data;
+                if (count <= PEN_ATTRIBUTE_STRIDE * 8) {
+                    // Making a view is slower than copying a few numbers.
+                    for (let i = 0; i < count; i++) data[index + i] = lines[start + i];
+                } else {
+                    data.set(lines.subarray(start, start + count), index);
+                }
+                this.attribute_index = index + count;
+                start += count;
+            }
+        } else {
+            for (; start < end; start += PEN_ATTRIBUTE_STRIDE) {
+                if (this.attribute_index + (PEN_ATTRIBUTE_STRIDE * 6) > PEN_ATTRIBUTE_BUFFER_SIZE) {
+                    this._flushLines();
+                }
+                const index = this.attribute_index;
+                for (let i = 0; i < PEN_ATTRIBUTE_STRIDE; i++) this.attribute_data[index + i] = lines[start + i];
+                this._repeatLine(index);
+            }
+        }
+
+        this._silhouetteDirty = true;
+    }
+
+    /**
      * Fallback path when no instanced rendering to copy line data.
      * @param {number} index - where the first copy starts in attribute_data.
      */
@@ -544,5 +585,9 @@ class PenSkin extends Skin {
         }
     }
 }
+
+/** To find out whether an extension replaced them. */
+PenSkin.originalDrawLine = PenSkin.prototype.drawLine;
+PenSkin.originalDrawPoint = PenSkin.prototype.drawPoint;
 
 module.exports = PenSkin;
