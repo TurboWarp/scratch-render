@@ -151,6 +151,8 @@ class Drawable {
         /** Value of stateVersion when it last called updateCPURenderAttributes() */
         this.preparedVersion = -1;
         this.touchingShape = null;
+        /** Value of TouchingQueries.checks when its methods were last found to be the usual ones */
+        this.checked = -1;
 
         /**
          * Maximum (inclusive) distance past the edges of the stage that fencing provably will not occur at.
@@ -238,6 +240,7 @@ class Drawable {
     set skin (newSkin) {
         if (this._skin !== newSkin) {
             this._skin = newSkin;
+            this.checked = -1;
             this._skinWasAltered();
         }
     }

@@ -6,6 +6,7 @@ const PenSkin = require('./PenSkin');
 const Rectangle = require('./Rectangle');
 const ShaderManager = require('./ShaderManager');
 const Silhouette = require('./Silhouette');
+const Skin = require('./Skin');
 const SVGSkin = require('./SVGSkin');
 const TextBubbleSkin = require('./TextBubbleSkin');
 
@@ -39,16 +40,81 @@ const MAX_ANSWERS = 8;
 const SMALL_AREA = 256;
 
 /**
- * Skins that only change their silhouette in ways we know about.
- * @type {Map<Function, Function>}
+ * Skins that only change their silhouette in ways we know about, and their original methods.
+ * @type {Map<Function, {updateSilhouette: Function, useNearest: Function}>}
  */
-const KNOWN_SKINS = new Map([BitmapSkin, SVGSkin, PenSkin].map(i => [i, i.prototype.updateSilhouette]));
+const KNOWN_SKINS = new Map([BitmapSkin, SVGSkin, PenSkin].map(i => [i, {
+    updateSilhouette: i.prototype.updateSilhouette,
+    useNearest: i.prototype.useNearest
+}]));
+
+const originalDrawable = Object.assign({}, ...[
+    '_isTouchingNever', '_isTouchingNearest', '_isTouchingLinear', 'updateCPURenderAttributes', 'updateMatrix',
+    'getFastBounds', 'getBounds', 'getAABB', 'needsConvexHullPoints', '_calculateTransform', '_getTransformedHullPoints'
+].map(name => ({[name]: Drawable.prototype[name]})));
+
+const originalSkin = {
+    isTouchingNearest: Skin.prototype.isTouchingNearest,
+    isTouchingLinear: Skin.prototype.isTouchingLinear
+};
+
+const originalSilhouette = {
+    isTouchingNearest: Silhouette.prototype.isTouchingNearest,
+    isTouchingLinear: Silhouette.prototype.isTouchingLinear,
+    colorAtNearest: Silhouette.prototype.colorAtNearest
+};
 
 /**
- * @param {Skin} skin
- * @returns {boolean} true if the skin is one of ours, so everything touching blocks use is in its silhouette
+ * @param {Drawable} drawable It has a skin.
+ * @returns {boolean} true if everything that decides which pixels it touches is as we know it
  */
-const isKnownSkin = skin => KNOWN_SKINS.get(skin.constructor) === skin.updateSilhouette;
+const hasUsualMethods = drawable => {
+    const {skin, isTouching} = drawable;
+    const known = KNOWN_SKINS.get(skin.constructor);
+    if (typeof known === 'undefined') return false;
+    const silhouette = skin._silhouette;
+    return (
+        skin.updateSilhouette === known.updateSilhouette &&
+        skin.useNearest === known.useNearest &&
+        skin.isTouchingNearest === originalSkin.isTouchingNearest &&
+        skin.isTouchingLinear === originalSkin.isTouchingLinear &&
+        silhouette.isTouchingNearest === originalSilhouette.isTouchingNearest &&
+        silhouette.isTouchingLinear === originalSilhouette.isTouchingLinear &&
+        // Skins that aren't loaded yet have the other one.
+        (
+            silhouette.colorAtNearest === originalSilhouette.colorAtNearest ||
+            silhouette.colorAtNearest === Silhouette.returnNothing
+        ) &&
+        (
+            isTouching === originalDrawable._isTouchingNearest ||
+            isTouching === originalDrawable._isTouchingLinear ||
+            isTouching === originalDrawable._isTouchingNever
+        ) &&
+        drawable._isTouchingNearest === originalDrawable._isTouchingNearest &&
+        drawable._isTouchingLinear === originalDrawable._isTouchingLinear &&
+        drawable.updateCPURenderAttributes === originalDrawable.updateCPURenderAttributes &&
+        drawable.updateMatrix === originalDrawable.updateMatrix &&
+        drawable.getFastBounds === originalDrawable.getFastBounds &&
+        drawable.getBounds === originalDrawable.getBounds &&
+        drawable.getAABB === originalDrawable.getAABB &&
+        drawable.needsConvexHullPoints === originalDrawable.needsConvexHullPoints &&
+        drawable._calculateTransform === originalDrawable._calculateTransform &&
+        drawable._getTransformedHullPoints === originalDrawable._getTransformedHullPoints
+    );
+};
+
+/**
+ * Extensions can replace methods of all drawables and skins, or of a single one, at any time. So this has to be called
+ * for each question. It remembers the result until TouchingQueries.checks goes up.
+ * @param {Drawable} drawable It has a skin.
+ * @returns {boolean} Same as hasUsualMethods()
+ */
+const isUsual = drawable => {
+    if (drawable.checked === TouchingQueries.checks) return true;
+    if (!hasUsualMethods(drawable)) return false;
+    drawable.checked = TouchingQueries.checks;
+    return true;
+};
 
 // Values of Drawable#touchingKind
 const KIND_IGNORED = 0;
@@ -282,14 +348,13 @@ class Shape {
     }
 
     /**
-     * Prepare for isTouching() and matchesMask(). Call updateMatrix() first.
+     * Prepare for isTouching() and matchesMask(). Call updateMatrix() first. isUsual() has to be true for the drawable.
      */
     prepare () {
         const {drawable} = this;
         const {skin} = drawable;
         const silhouette = skin._silhouette;
-        const isKnown = isKnownSkin(skin);
-        if (this.preparedVersion !== this.version || silhouette._lazyData !== null || !isKnown) {
+        if (this.preparedVersion !== this.version || silhouette._lazyData !== null) {
             drawable.updateCPURenderAttributes();
             this.preparedVersion = this.version;
             this.silhouetteVersion = -1;
@@ -303,7 +368,7 @@ class Shape {
             const size = this.halfWidth + this.halfHeight;
             this.reach = this.isUsual && pixels > 0 && size < MAX_EXACT_SIZE ? ((size * 4) / pixels) + 2 : Infinity;
             this.isSimple = (
-                this.isUsual && isKnown && silhouette._colorData !== null &&
+                this.isUsual && silhouette._colorData !== null &&
                 (drawable.enabledEffects & SHAPE_EFFECTS) === 0
             );
             this.hasPlainColors = (
@@ -474,7 +539,7 @@ const updateCandidate = candidate => {
     const {skin} = candidate;
     if (!skin || skin instanceof TextBubbleSkin) {
         candidate.touchingKind = KIND_IGNORED;
-    } else if (isKnownSkin(skin) && !canChangeSilhouette(candidate)) {
+    } else if (isUsual(candidate) && !canChangeSilhouette(candidate)) {
         candidate.touchingKind = KIND_KNOWN;
         // This can make a larger silhouette. The slow functions also do that for all visible drawables.
         if (!(skin instanceof PenSkin)) skin.getTexture(candidate._scale);
@@ -485,6 +550,9 @@ const updateCandidate = candidate => {
         candidate.touchingBounds.snapToInt();
     } else {
         candidate.touchingKind = KIND_UNKNOWN;
+        // Try again the next time, because replaced methods can also be restored.
+        candidate.touchingVersion = -1;
+        return;
     }
     candidate.touchingVersion = candidate.stateVersion;
 };
@@ -625,13 +693,23 @@ class Scene {
         if (!isSame || count !== oldCount || this.isUnknown) this._forgetAll();
 
         // Drawing lines counted as a change
-        this._changes = renderer.changes - ownChanges;
+        this._changes = this.isUnknown ? -1 : renderer.changes - ownChanges;
         this._silhouetteChanges = Silhouette.changes;
     }
 
     /** Look at everything again the next time. */
     forgetState () {
         this._changes = -1;
+    }
+
+    /**
+     * @returns {boolean} false if only the slow functions can answer questions
+     */
+    isUsual () {
+        if (this.isUnknown) return false;
+        const {drawables} = this;
+        for (let i = 0; i < drawables.length; i++) if (!isUsual(drawables[i])) return false;
+        return true;
     }
 
     /**
@@ -896,15 +974,15 @@ class Mask {
             }
         }
         if (isSame) return;
-        this.left = left;
-        this.bottom = bottom;
-        this.width = width;
-        this.height = height;
-        if (this.pixels.length !== width * height) {
+        if (this.width !== width || this.height !== height) {
             this.pixels = new Uint8Array(width * height);
         } else if (this._firstRow <= this._lastRow) {
             this.pixels.fill(UNKNOWN, this._firstRow * width, (this._lastRow + 1) * width);
         }
+        this.left = left;
+        this.bottom = bottom;
+        this.width = width;
+        this.height = height;
         this._firstRow = Infinity;
         this._lastRow = -1;
     }
@@ -1022,6 +1100,8 @@ class TouchingQueries {
         /** @type {Shape[]} */
         this._otherShapes = [];
 
+        this._isWaitingForEnd = false;
+
         // See _lookAhead()
         this._lastLeft = 0;
         this._lastBottom = 0;
@@ -1036,6 +1116,22 @@ class TouchingQueries {
 
         this._pixels = new Uint8Array(0);
         this._pixels32 = new Uint32Array(0);
+    }
+
+    /**
+     * Call this first for each question. Methods could have been replaced since the last one, unless somebody promised to
+     * call RenderWebGL#noteForeignCode. Even then, others can do it after the current task ends.
+     */
+    _startQuestion () {
+        if (!this._renderer.touchingListener) {
+            TouchingQueries.checks++;
+        } else if (!this._isWaitingForEnd) {
+            this._isWaitingForEnd = true;
+            TouchingQueries.checks++;
+            Promise.resolve().then(() => {
+                this._isWaitingForEnd = false;
+            });
+        }
     }
 
     /**
@@ -1058,14 +1154,19 @@ class TouchingQueries {
         const code = colorCode(color3b);
         const isBackground = code === colorCode(renderer._backgroundColor3b);
 
+        this._startQuestion();
+        if (drawable.skin && !isUsual(drawable)) return null;
+        const scene = this._scene;
         let answers = this._answers.length === 0 ? null : this._findAnswers(drawable, mask, isBackground);
-        if (answers === null) {
+        if (answers !== null) {
+            scene.update(drawable);
+            if (!scene.isUsual()) return null;
+        } else {
             const shape = this._getOwnShape(drawable);
             if (shape === null) return false;
             if (canChangeSilhouette(drawable)) return null;
-            const scene = this._scene;
             scene.update(drawable);
-            if (scene.isUnknown) return null;
+            if (!scene.isUsual()) return null;
 
             const maxPixels = renderer._getMaxPixelsForCPU();
             const own = this._ownBounds;
@@ -1472,12 +1573,12 @@ class TouchingQueries {
         const renderer = this._renderer;
         const shape = getShape(drawable);
         if (
-            renderer.offscreenTouching || !shape.hasTexture || shape.textureVersion !== drawable.shapeVersion ||
+            !drawable.skin || !isUsual(drawable) || renderer.offscreenTouching || !shape.hasTexture || shape.textureVersion !== drawable.shapeVersion ||
             !shape.isPrepared() || !shape.isSimple || shape.silhouetteVersion !== drawable.skin._silhouette.version
         ) return null;
         const scene = this._scene;
         scene.update(drawable);
-        if (scene.isUnknown) return null;
+        if (!scene.isUsual()) return null;
         const maxPixels = renderer._getMaxPixelsForCPU();
         return {shape, scene, maxArea: Math.floor((maxPixels - 1) / (scene.drawables.length + 1))};
     }
@@ -1488,6 +1589,8 @@ class TouchingQueries {
      * @returns {Rectangle} A new one
      */
     getBounds (drawable) {
+        this._startQuestion();
+        if (!isUsual(drawable)) return drawable.getFastBounds();
         const shape = getShape(drawable);
         shape.updateMatrix();
         const result = new Rectangle();
@@ -1506,6 +1609,8 @@ class TouchingQueries {
         const all = renderer._allDrawables;
         const drawable = all[drawableID];
         if (!drawable._visible) return false;
+        this._startQuestion();
+        if (drawable.skin && !isUsual(drawable)) return null;
         const shape = this._getOwnShape(drawable);
         if (shape === null) return false;
         if (canChangeSilhouette(drawable)) return null;
@@ -1525,7 +1630,7 @@ class TouchingQueries {
             if (candidate.touchingVersion !== candidate.stateVersion) updateCandidate(candidate);
             const kind = candidate.touchingKind;
             if (kind === KIND_IGNORED) continue;
-            if (kind === KIND_UNKNOWN) return null;
+            if (kind === KIND_UNKNOWN || !isUsual(candidate)) return null;
             const bounds = candidate.touchingBounds;
             if (!renderer.allowPrivateSkinAccess && candidate.skin.private) continue;
             group[groupSize++] = candidate;
@@ -1589,7 +1694,9 @@ class TouchingQueries {
     }
 }
 
-TouchingQueries.isKnownSkin = isKnownSkin;
+/** See isUsual() */
+TouchingQueries.checks = 0;
+TouchingQueries.isUsual = hasUsualMethods;
 TouchingQueries.SHAPE_EFFECTS = SHAPE_EFFECTS;
 
 module.exports = TouchingQueries;

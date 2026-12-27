@@ -316,10 +316,11 @@ class RenderWebGL extends EventEmitter {
 
         this.useHighQualityRender = false;
 
-        this.offscreenTouching = false;
-
-        /** Goes up when something visible changes. */
+        /** Goes up when something visible or a setting of touching blocks changes. */
         this.changes = 0;
+
+        this._offscreenTouching = false;
+        this._allowPrivateSkinAccess = true;
 
         this._dirty = true;
 
@@ -373,15 +374,6 @@ class RenderWebGL extends EventEmitter {
         /** @todo disable when no partial transparency? */
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-
-        /**
-         * Whether projects should be able to access the contents of private skins such as webcams.
-         * If set to false, routines such as isTouchingColor will ignore private skins.
-         * Private skins will still be rendered on the canvas regardless of this setting.
-         * This is set to true by default for compatibility with vanilla Scratch.
-         * @type {boolean}
-         */
-        this.allowPrivateSkinAccess = true;
 
         /**
          * Suggested maximum texture size in texels. This is not a hard limit.
@@ -539,6 +531,7 @@ class RenderWebGL extends EventEmitter {
      */
     setDebugCanvas (canvas) {
         this._debugCanvas = canvas;
+        this._noteChange();
     }
 
     /**
@@ -547,6 +540,7 @@ class RenderWebGL extends EventEmitter {
      */
     setUseGpuMode (useGpuMode) {
         this._useGpuMode = useGpuMode;
+        this._noteChange();
     }
 
     /**
@@ -896,7 +890,34 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
-     * Call this when something visible changed.
+     * Whether projects should be able to access the contents of private skins such as webcams.
+     * If set to false, routines such as isTouchingColor will ignore private skins.
+     * Private skins will still be rendered on the canvas regardless of this setting.
+     * This is set to true by default for compatibility with vanilla Scratch.
+     * @type {boolean}
+     */
+    get allowPrivateSkinAccess () {
+        return this._allowPrivateSkinAccess;
+    }
+    set allowPrivateSkinAccess (allowPrivateSkinAccess) {
+        this._allowPrivateSkinAccess = allowPrivateSkinAccess;
+        this._noteChange();
+    }
+
+    /**
+     * Whether touching blocks also work outside of the stage.
+     * @type {boolean}
+     */
+    get offscreenTouching () {
+        return this._offscreenTouching;
+    }
+    set offscreenTouching (offscreenTouching) {
+        this._offscreenTouching = offscreenTouching;
+        this._noteChange();
+    }
+
+    /**
+     * Call this when something visible or a setting of touching blocks changed.
      * @private
      */
     _noteChange () {
@@ -1331,7 +1352,7 @@ class RenderWebGL extends EventEmitter {
      * @returns {boolean} True iff the Drawable is touching the color.
      */
     isTouchingColor (drawableID, color3b, mask3b) {
-        if (!this._debugCanvas) {
+        if (!this._debugCanvas && this._hasUsualTouching()) {
             const result = this._touchingQueries.isTouchingColor(drawableID, color3b, mask3b);
             if (result !== null) return result;
         }
@@ -1415,15 +1436,46 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * Whoever called setTouchingListener() has to call this after running code that they don't know, before the next
+     * question. That code could have replaced methods of skins and drawables. This isn't necessary for code that ran
+     * before the current task of the browser.
+     */
+    noteForeignCode () {
+        TouchingQueries.checks++;
+        if (this.touchingListener) this.touchingListener.forget();
+    }
+
+    /**
      * For those who want to answer questions like isTouchingColor() by themselves.
      * @param {{forget: function(): void}|null} listener forget() is called when results of getTouchingState() are
-     * outdated. This can be very often, so it should only take note of that.
+     * outdated. This can be very often, so it should only take note of that. Also see noteForeignCode().
      * @param {function(number): Uint16Array} allocate Makes the array for the colors of the background, with zeros. It is
      * called again with the same length if the array was detached. Then it should return one with the old contents.
      */
     setTouchingListener (listener, allocate) {
+        this.noteForeignCode();
         this.touchingListener = listener;
         this._touchingQueries.useMemory(allocate);
+    }
+
+    /**
+     * @returns {boolean} false if an extension replaced something that the slow functions for touching blocks use, but not
+     * the quick ones. See TouchingQueries.isUsual() for skins and drawables.
+     * @private
+     */
+    _hasUsualTouching () {
+        return (
+            this.sampleColor4b === originals.sampleColor4b &&
+            this._candidatesTouching === originals.candidatesTouching &&
+            this._candidatesBounds === originals.candidatesBounds &&
+            this._touchingBounds === originals.touchingBounds &&
+            this._isTouchingColorSlow === originals.isTouchingColorSlow &&
+            this._isTouchingColorGpuFin === originals.isTouchingColorGpuFin &&
+            this._isTouchingDrawablesSlow === originals.isTouchingDrawablesSlow &&
+            Drawable.sampleColor4b === originals.sampleDrawable &&
+            EffectTransform.transformPoint === originals.transformPoint &&
+            EffectTransform.transformColor === originals.transformColor
+        );
     }
 
     /**
@@ -1431,7 +1483,9 @@ class RenderWebGL extends EventEmitter {
      * @returns {object|null} See TouchingQueries#getState. null if only isTouchingColor() can answer other questions.
      */
     getTouchingState (drawableID) {
-        if (this._debugCanvas || this.isTouchingColor !== originalIsTouchingColor) return null;
+        if (
+            this._debugCanvas || this.isTouchingColor !== originals.isTouchingColor || !this._hasUsualTouching()
+        ) return null;
         return this._touchingQueries.getState(this._allDrawables[drawableID]);
     }
 
@@ -1560,8 +1614,10 @@ class RenderWebGL extends EventEmitter {
      * @returns {boolean} True if the Drawable is touching one of candidateIDs.
      */
     isTouchingDrawables (drawableID, candidateIDs = this._drawList) {
-        const result = this._touchingQueries.isTouchingDrawables(drawableID, candidateIDs);
-        if (result !== null) return result;
+        if (this._hasUsualTouching()) {
+            const result = this._touchingQueries.isTouchingDrawables(drawableID, candidateIDs);
+            if (result !== null) return result;
+        }
         return this._isTouchingDrawablesSlow(drawableID, candidateIDs);
     }
 
@@ -2624,7 +2680,7 @@ class RenderWebGL extends EventEmitter {
         // Without effects these points are the same for all drawables with this skin, so only calculate them once.
         const {skin} = drawable;
         const isShared = (
-            (drawable.enabledEffects & TouchingQueries.SHAPE_EFFECTS) === 0 && TouchingQueries.isKnownSkin(skin)
+            (drawable.enabledEffects & TouchingQueries.SHAPE_EFFECTS) === 0 && TouchingQueries.isUsual(drawable)
         );
         const old = skin.hull;
         if (
@@ -2852,7 +2908,6 @@ RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreen
 
 // See hasNormalFencing and canDrawPenLines
 const originalGetFencedPosition = RenderWebGL.prototype.getFencedPositionOfDrawable;
-const originalIsTouchingColor = RenderWebGL.prototype.isTouchingColor;
 const originalPenLine = RenderWebGL.prototype.penLine;
 const originalPenPoint = RenderWebGL.prototype.penPoint;
 
@@ -2860,6 +2915,17 @@ const originalPenPoint = RenderWebGL.prototype.penPoint;
  * Extensions can replace these. See {@link RenderWebGL#canBatchDrawable}.
  */
 const originals = {
+    isTouchingColor: RenderWebGL.prototype.isTouchingColor,
+    isTouchingColorSlow: RenderWebGL.prototype._isTouchingColorSlow,
+    isTouchingColorGpuFin: RenderWebGL.prototype._isTouchingColorGpuFin,
+    isTouchingDrawablesSlow: RenderWebGL.prototype._isTouchingDrawablesSlow,
+    sampleColor4b: RenderWebGL.prototype.sampleColor4b,
+    candidatesTouching: RenderWebGL.prototype._candidatesTouching,
+    candidatesBounds: RenderWebGL.prototype._candidatesBounds,
+    touchingBounds: RenderWebGL.prototype._touchingBounds,
+    sampleDrawable: Drawable.sampleColor4b,
+    transformPoint: EffectTransform.transformPoint,
+    transformColor: EffectTransform.transformColor,
     drawThese: RenderWebGL.prototype._drawThese,
     getShader: ShaderManager.prototype.getShader,
     buildShader: ShaderManager.prototype._buildShader,

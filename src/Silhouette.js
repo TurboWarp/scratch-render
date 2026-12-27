@@ -93,8 +93,15 @@ const getPremultipliedColor4b = ({_width: width, _height: height, _colorData: da
     return dst;
 };
 
+const returnNothing = (_, dst) => dst.fill(0);
+
 class Silhouette {
-    constructor () {
+    /**
+     * @param {RenderWebGL} [renderer]
+     */
+    constructor (renderer = null) {
+        this._renderer = renderer;
+
         /**
          * The width of the data representing the current skin data.
          * @type {number}
@@ -126,7 +133,7 @@ class Silhouette {
         // Point `_getColor` to the version of the function that multiplies.
         this._getColor = getColor4b;
 
-        this.colorAtNearest = this.colorAtLinear = (_, dst) => dst.fill(0);
+        this.colorAtNearest = this.colorAtLinear = returnNothing;
     }
 
     /**
@@ -137,6 +144,9 @@ class Silhouette {
      */
     update (bitmapData, isPremultiplied = false) {
         this.version = ++Silhouette.changes;
+        if (this._renderer !== null && this._renderer.touchingListener) {
+            this._renderer.touchingListener.forget();
+        }
         let imageData;
         if (bitmapData instanceof ImageData) {
             // If handed ImageData directly, use it directly.
@@ -289,5 +299,8 @@ class Silhouette {
  * @type {number}
  */
 Silhouette.changes = 0;
+
+/** colorAtNearest() of silhouettes that nothing is known about yet */
+Silhouette.returnNothing = returnNothing;
 
 module.exports = Silhouette;

@@ -145,7 +145,7 @@ const randomChange = int => {
     const id = int(1000);
     const pick = list => list[int(list.length)];
     const change = func => renderer => func(renderer._allDrawables[id % renderer._allDrawables.length], renderer);
-    switch (int(16)) {
+    switch (int(17)) {
     case 0:
     case 1:
     case 2:
@@ -220,6 +220,37 @@ const randomChange = int => {
             skin._silhouette.update(image);
             skin.emitWasAltered();
         };
+    }
+    case 15: {
+        const color = [...pick(COLORS), pick([0, 255])];
+        const size = 1 + int(9);
+        const kind = int(5);
+        const isReplaced = int(2) === 0;
+        return change(drawable => {
+            const {skin} = drawable;
+            if (id % 2 === 0) {
+                // The silhouette changes, but nothing else does. Videos can do this.
+                const image = new ImageData(size, size);
+                for (let i = 0; i < size * size; i++) image.data.set(color, i * 4);
+                skin._silhouette.update(image);
+                return;
+            }
+            // Extensions can replace anything.
+            const red = (position, dst) => {
+                dst[0] = dst[3] = 255;
+                dst[1] = dst[2] = 0;
+                return dst;
+            };
+            const [object, name, replacement] = [
+                [skin, 'isTouchingNearest', () => false],
+                [skin, 'isTouchingLinear', () => true],
+                [skin._silhouette, 'colorAtNearest', red],
+                [drawable, '_isTouchingNearest', () => true],
+                [skin, 'useNearest', () => false]
+            ][kind];
+            if (isReplaced) object[name] = replacement;
+            else delete object[name];
+        });
     }
     default: {
         const mode = pick(Object.values(RenderWebGL.UseGpuModes));
@@ -312,4 +343,141 @@ test('same answers as the slow functions', () => {
     assert.ok(counts.true > SEEDS * 20, `${counts.true} are true`);
     assert.ok(counts.false > SEEDS * 20, `${counts.false} are false`);
     assert.ok(gpuQuestions > SEEDS, `${gpuQuestions} questions for the GPU`);
+});
+
+/** A small green drawable in front of a red one, and somebody who remembers the answer like the VM does. */
+const setupListener = () => {
+    const renderer = TestRenderer.create();
+    const fill = (size, color) => new Array(size * size).fill([...color, 255]).flat();
+    const small = renderer.addDrawable();
+    small.skin = renderer.addSkin(4, 4, fill(4, [0, 255, 0]));
+    const large = renderer.addDrawable();
+    large.skin = renderer.addSkin(8, 8, fill(8, [255, 0, 0]));
+    let isValid = false;
+    renderer.setTouchingListener({
+        forget: () => {
+            isValid = false;
+        }
+    }, length => new Uint16Array(length));
+    const ask = () => {
+        const answer = renderer.isTouchingColor(0, [255, 0, 0]);
+        assert.equal(answer, renderer._isTouchingColorSlow(0, [255, 0, 0]));
+        isValid = renderer.getTouchingState(0) !== null;
+        return answer;
+    };
+    return {renderer, small, large, ask, isValid: () => isValid};
+};
+
+test('settings make listeners forget', () => {
+    const {renderer, ask, isValid} = setupListener();
+    renderer.markSkinAsPrivate(1);
+    assert.equal(ask(), true);
+    assert.equal(isValid(), true);
+    renderer.setPrivateSkinAccess(false);
+    assert.equal(isValid(), false);
+    assert.equal(ask(), false);
+    assert.equal(isValid(), true);
+    renderer.allowPrivateSkinAccess = true;
+    assert.equal(isValid(), false);
+    assert.equal(ask(), true);
+
+    renderer.offscreenTouching = true;
+    assert.equal(isValid(), false);
+    ask();
+    // The listener's calculations are only for the stage.
+    assert.equal(isValid(), false);
+    renderer.offscreenTouching = false;
+    ask();
+    assert.equal(isValid(), true);
+    renderer.setUseGpuMode(RenderWebGL.UseGpuModes.ForceCPU);
+    assert.equal(isValid(), false);
+});
+
+test('silhouettes that change make listeners forget', () => {
+    for (const name of ['small', 'large']) {
+        const setup = setupListener();
+        assert.equal(setup.ask(), true);
+        assert.equal(setup.isValid(), true);
+        // Without telling the drawable, like when an SVG is drawn in a larger size
+        setup[name].skin._silhouette.update(new ImageData(16, 16));
+        assert.equal(setup.isValid(), false);
+        assert.equal(setup.ask(), false);
+        assert.equal(setup.isValid(), true);
+    }
+});
+
+test('replaced methods are used', () => {
+    const {renderer, small, large, ask, isValid} = setupListener();
+    const isTouching = () => {
+        const answer = renderer.isTouchingDrawables(0, [1]);
+        assert.equal(answer, renderer._isTouchingDrawablesSlow(0, [1]));
+        return answer;
+    };
+    const transparent = (position, dst) => dst.fill(0);
+    assert.equal(isTouching(), true);
+    assert.equal(ask(), true);
+    for (const [object, name, replacement] of [
+        [small.skin, 'isTouchingNearest', () => false],
+        [small, '_isTouchingNearest', () => false],
+        [small.skin._silhouette, 'isTouchingNearest', () => false],
+        [large.skin, 'isTouchingNearest', () => false],
+        [BitmapSkin.prototype, 'isTouchingNearest', () => false],
+        [large.skin._silhouette, 'colorAtNearest', transparent],
+        [Drawable, 'sampleColor4b', (position, drawable, dst) => dst.fill(0)],
+        [renderer, '_candidatesTouching', () => []]
+    ]) {
+        const isOwn = Object.prototype.hasOwnProperty.call(object, name);
+        const original = object[name];
+        object[name] = replacement;
+        renderer.noteForeignCode();
+        assert.equal(isValid(), false);
+        const answers = [isTouching(), ask()];
+        assert.ok(answers.includes(false), name);
+        assert.equal(isValid(), false, name);
+        if (isOwn) object[name] = original;
+        else delete object[name];
+        renderer.noteForeignCode();
+        assert.equal(isTouching(), true);
+        assert.equal(ask(), true);
+        assert.equal(isValid(), true, name);
+    }
+});
+
+test('methods that were replaced between two tasks are noticed', async () => {
+    const {large, ask} = setupListener();
+    assert.equal(ask(), true);
+    await Promise.resolve();
+    large.skin._silhouette.colorAtNearest = (position, dst) => dst.fill(0);
+    assert.equal(ask(), false);
+});
+
+test('stage with the same number of pixels in other rows', () => {
+    const {renderer, small, large} = setupListener();
+    const isTouching = () => {
+        const answer = renderer.isTouchingDrawables(0, [1]);
+        assert.equal(answer, renderer._isTouchingDrawablesSlow(0, [1]));
+        return answer;
+    };
+    const lookEverywhere = (right, top) => {
+        for (let y = -top; y <= top; y += 3) {
+            for (let x = -right; x <= right; x += 3) {
+                small.setPosition(x, y);
+                isTouching();
+            }
+        }
+    };
+    // Nothing is anywhere
+    large.updateScale([1500, 1100]);
+    large.skin._silhouette.update(new ImageData(8, 8));
+    lookEverywhere(60, 45);
+    [renderer._xLeft, renderer._xRight, renderer._yBottom, renderer._yTop] = [-45, 45, -60, 60];
+    renderer.dirty = true;
+    const image = new ImageData(8, 8);
+    image.data.fill(255);
+    large.skin._silhouette.update(image);
+    large.updateScale([100, 100]);
+    large.setPosition(0, 48);
+    lookEverywhere(45, 60);
+    small.setPosition(0, 48);
+    assert.equal(isTouching(), true);
 });

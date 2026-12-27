@@ -49,7 +49,7 @@ class Skin {
          * A silhouette to store touching data, skins are responsible for keeping it up to date.
          * @protected
          */
-        this._silhouette = new Silhouette();
+        this._silhouette = new Silhouette(renderer);
 
         /**
          * Whether this skin might include private information about the user.
