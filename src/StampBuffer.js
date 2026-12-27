@@ -26,6 +26,10 @@
  * | 52   | f32  | WHIRL         |
  * | 56   | f32  | PIXELATE      |
  * | 60   | f32  | MOSAIC        |
+ * | 64   | f32  | CLIP_LEFT     | Nothing outside of this rectangle is drawn. All 0 if there is no such limit.
+ * | 68   | f32  | CLIP_BOTTOM   | In pixels of the pen layer's framebuffer. See RenderWebGL#_getStampClip
+ * | 72   | f32  | CLIP_RIGHT    |
+ * | 76   | f32  | CLIP_TOP      |
  *
  * Order: stamps are drawn in the order of the buffer. A stamp is drawn after the pen lines before LINES_BEFORE and before
  * the other ones, so drawing lines doesn't need to know about stamps. Lines have the format of PenSkin#attribute_data.
@@ -37,13 +41,14 @@
  * - Everything that reads or changes the pen layer or a skin in the buffer has to draw the buffer first. That is what
  *   leaving the draw region of the pen lines does.
  * - Records don't check anything. Only add stamps that PenSkin#canBatchStamp would allow.
+ * - If Drawable#needsConvexHullPoints is false, the stamp may need a clip rectangle. Use RenderWebGL#penStamp for these.
  * - If Skin#hasTexture is false for the scale, use RenderWebGL#penStamp instead of writing a record. It creates the
  *   texture right away. When that happens has an effect on the silhouette of SVGSkin, which touching blocks use.
  */
 
 const ShaderManager = require('./ShaderManager');
 
-const STAMP_BYTES = 64;
+const STAMP_BYTES = 80;
 
 // Indexes in 32-bit words, except DIRECTION in 64-bit words.
 const SKIN = 0;
@@ -61,6 +66,10 @@ const FISHEYE = 12;
 const WHIRL = 13;
 const PIXELATE = 14;
 const MOSAIC = 15;
+const CLIP_LEFT = 16;
+const CLIP_BOTTOM = 17;
+const CLIP_RIGHT = 18;
+const CLIP_TOP = 19;
 
 /** Extensions can add more effects. Those can't be batched. */
 const BATCHED_EFFECTS = Object.values(ShaderManager.EFFECT_INFO).reduce((mask, effect) => mask | effect.mask, 0);
@@ -83,8 +92,9 @@ class StampBuffer {
      * Add a stamp of a drawable. The caller has to make sure that there is space.
      * @param {Drawable} drawable The drawable to stamp the way it looks right now.
      * @param {number} linesBefore See above.
+     * @param {Array<number>|null} [clip] CLIP_LEFT, CLIP_BOTTOM, CLIP_RIGHT, CLIP_TOP
      */
-    add (drawable, linesBefore) {
+    add (drawable, linesBefore, clip = null) {
         const index = this.count++;
         const word = index * (STAMP_BYTES / 4);
         const {i32, f32} = this;
@@ -107,6 +117,10 @@ class StampBuffer {
         f32[word + WHIRL] = uniforms.u_whirl;
         f32[word + PIXELATE] = uniforms.u_pixelate;
         f32[word + MOSAIC] = uniforms.u_mosaic;
+        f32[word + CLIP_LEFT] = clip === null ? 0 : clip[0];
+        f32[word + CLIP_BOTTOM] = clip === null ? 0 : clip[1];
+        f32[word + CLIP_RIGHT] = clip === null ? 0 : clip[2];
+        f32[word + CLIP_TOP] = clip === null ? 0 : clip[3];
     }
 }
 
@@ -114,7 +128,7 @@ StampBuffer.STAMP_BYTES = STAMP_BYTES;
 StampBuffer.BATCHED_EFFECTS = BATCHED_EFFECTS;
 StampBuffer.FIELDS = {
     SKIN, LINES_BEFORE, DIRECTION, X, Y, SCALE_X, SCALE_Y, EFFECTS, COLOR, BRIGHTNESS, GHOST, FISHEYE, WHIRL, PIXELATE,
-    MOSAIC
+    MOSAIC, CLIP_LEFT, CLIP_BOTTOM, CLIP_RIGHT, CLIP_TOP
 };
 
 module.exports = StampBuffer;

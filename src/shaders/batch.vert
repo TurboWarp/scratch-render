@@ -12,12 +12,14 @@ layout(location = 3) in vec4 a_look;
 layout(location = 4) in vec4 a_distortion;
 layout(location = 5) in vec2 a_skinSize;
 layout(location = 6) in vec4 a_part;
+layout(location = 7) in vec4 a_clip;
 
 out vec2 v_texCoord;
 flat out vec4 v_info;
 flat out vec4 v_look;
 flat out vec4 v_distortion;
 flat out vec2 v_skinSize;
+flat out vec4 v_clip;
 
 const float epsilon = 1e-3;
 
@@ -26,6 +28,7 @@ void main() {
 	v_look = a_look;
 	v_distortion = a_distortion;
 	v_skinSize = a_skinSize;
+	v_clip = a_clip;
 
 	#ifdef ENABLE_lines
 	if (a_info.w < 0.0) {
@@ -54,7 +57,7 @@ void main() {
 
 	vec2 position = a_position;
 	v_texCoord = vec2(0.5 - a_position.x, a_position.y + 0.5);
-	if (a_info.w >= 64.0) { // EFFECT_PART is the highest bit
+	if ((int(a_info.w) & 64) != 0) { // EFFECT_PART
 		v_texCoord = vec2(
 			v_texCoord.x < 0.5 ? a_part.x : a_part.z,
 			v_texCoord.y < 0.5 ? a_part.y : a_part.w

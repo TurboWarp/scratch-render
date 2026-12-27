@@ -3,10 +3,12 @@ const twgl = require('twgl.js');
 const RenderConstants = require('./RenderConstants');
 const BitmapSkin = require('./BitmapSkin');
 const Skin = require('./Skin');
+const SpriteBatcher = require('./SpriteBatcher');
 const SVGSkin = require('./SVGSkin');
 
 const ShaderManager = require('./ShaderManager');
 const StampBuffer = require('./StampBuffer');
+const saveWebGLState = require('./util/webgl-state');
 
 /**
  * Attributes to use when drawing with the pen
@@ -221,7 +223,11 @@ class PenSkin extends Skin {
      * @type {module:twgl.FramebufferInfo}
      */
     get _framebuffer () {
-        this._isFramebufferShared = true;
+        if (!this._isFramebufferShared) {
+            // They might draw on it or read it at any time without telling us. From now on, nothing waits anymore.
+            this._isFramebufferShared = true;
+            this.onForeignUse();
+        }
         return this.framebufferInfo;
     }
 
@@ -274,7 +280,9 @@ class PenSkin extends Skin {
         /* Reset framebuffer to transparent black */
         const gl = this._renderer.gl;
         gl.clearColor(0, 0, 0, 0);
+        this._renderer.isDrawing = true;
         gl.clear(gl.COLOR_BUFFER_BIT);
+        this._renderer.isDrawing = false;
         this.markLayerChanged();
     }
 
@@ -442,6 +450,7 @@ class PenSkin extends Skin {
     _canWait () {
         return (
             this._renderer.canUseSpriteBatcher &&
+            !this._isFramebufferShared &&
             !this._renderer.hasForeignDrawCalls &&
             this._flushLines === originalFlushLines &&
             this._lineOnBufferDrawRegionId.exit === this._originalLineRegionExit
@@ -449,50 +458,61 @@ class PenSkin extends Skin {
     }
 
     /**
-     * Called before something else draws with our WebGL context.
+     * @returns {boolean} true if there is anything waiting that is drawn immediately without {@link _canWait}.
      */
-    onForeignDrawCall () {
-        // It could be on this layer.
-        this._layer.isValid = false;
-        if (this._renderer._regionId !== this._lineOnBufferDrawRegionId) {
+    _isWaiting () {
+        return this._clearIsWaiting || (this._stamps !== null && this._stamps.count !== 0);
+    }
+
+    /**
+     * Called before something else uses our WebGL context in a way that could need this layer. If anything is waiting,
+     * this draws it without changing the state that was set up for whatever happens next.
+     */
+    onForeignUse () {
+        if (this._renderer._regionId !== this._lineOnBufferDrawRegionId || !this._isWaiting()) {
             return;
         }
+        // It will probably happen again, and this is slow.
+        this._renderer.hasForeignDrawCalls = true;
 
-        if (this._clearIsWaiting) {
-            this._renderer.hasForeignDrawCalls = true;
-            // Clear now, without changing the state that was set up for drawing.
-            const gl = this._renderer.gl;
-            const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-            const clearColor = gl.getParameter(gl.COLOR_CLEAR_VALUE);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebufferInfo.framebuffer);
-            this._clearLayer();
-            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-            gl.clearColor(...clearColor);
-            this._clearIsWaiting = false;
-        }
-        if (this._stamps !== null && this._stamps.count !== 0) {
-            // These will be in front of whatever is drawn now, but only this time.
-            this._renderer.hasForeignDrawCalls = true;
-        }
+        const batcher = this._renderer.spriteBatcher;
+        const restore = saveWebGLState(this._renderer.gl, SpriteBatcher.MAX_UNITS);
+        batcher.canDrawLongLineRuns = false;
+        this._flushAll(false);
+        batcher.canDrawLongLineRuns = true;
+        restore();
+    }
+
+    /**
+     * Something else might have drawn on this layer.
+     */
+    forgetContent () {
+        this._layer.isValid = false;
     }
 
     /**
      * Stamp a drawable. It will be drawn later together with others. Leaving the draw region draws it.
      * @param {Drawable} drawable - the drawable to stamp the way it looks right now. See {@link canBatchStamp}.
+     * @param {Array<number>|null} clip - see {@link StampBuffer#add}.
      */
-    addStamp (drawable) {
+    addStamp (drawable, clip) {
         // Lines and stamps wait in the same region, so that they can be drawn in the correct order.
         this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
 
-        if (this._stamps === null) {
-            this._stamps = new StampBuffer(new ArrayBuffer(MAX_STAMPS * StampBuffer.STAMP_BYTES), 0, MAX_STAMPS);
-        } else if (this._stamps.count === MAX_STAMPS) {
+        this._createStampBuffer();
+        if (this._stamps.count === MAX_STAMPS) {
             this._flushAll(false);
         }
 
         drawable.skin._stampGeneration = this._renderer._stampGeneration;
 
-        this._stamps.add(drawable, this.attribute_index);
+        this._stamps.add(drawable, this.attribute_index, clip);
+    }
+
+    _createStampBuffer () {
+        if (this._stamps === null) {
+            this._stamps = new StampBuffer(new ArrayBuffer(MAX_STAMPS * StampBuffer.STAMP_BYTES), 0, MAX_STAMPS);
+        }
     }
 
     /**
@@ -538,7 +558,6 @@ class PenSkin extends Skin {
         const stampCount = this._stamps === null ? 0 : this._stamps.count;
         if (
             !layer.isValid ||
-            this._isFramebufferShared ||
             layer.lineCount !== this.attribute_index ||
             layer.stampCount !== stampCount ||
             (stampCount !== 0 && layer.skinChanges !== this._renderer._stampedSkinChanges)
@@ -583,7 +602,9 @@ class PenSkin extends Skin {
      * Draw all lines and stamps that are waiting.
      */
     _drawAll () {
-        if (this._stamps !== null && this._stamps.count !== 0) {
+        const hasStamps = this._stamps !== null && this._stamps.count !== 0;
+        if (hasStamps || !this._renderer.spriteBatcher.canDrawLongLineRuns) {
+            this._createStampBuffer();
             this._flushStamps();
         } else if (this.attribute_index !== 0) {
             this._drawOnlyLines();
@@ -682,7 +703,7 @@ class PenSkin extends Skin {
      */
     _exitDrawLineOnBuffer () {
         // tw: flush when exiting pen rendering
-        if (this._clearIsWaiting || (this._stamps !== null && this._stamps.count !== 0)) {
+        if (this._isWaiting()) {
             this._flushAll(true);
         } else if (this.attribute_index) {
             this._flushLines();
@@ -741,7 +762,7 @@ class PenSkin extends Skin {
      * Draw all lines that are waiting, and everything that has to be drawn before them. Extensions can replace this.
      */
     _flushLines () {
-        if (this._clearIsWaiting || (this._stamps !== null && this._stamps.count !== 0)) {
+        if (this._isWaiting()) {
             this._flushAll(false);
         } else {
             this._drawOnlyLines();
