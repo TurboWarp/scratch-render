@@ -1129,7 +1129,7 @@ class RenderWebGL extends EventEmitter {
             return;
         }
 
-        if (!this.canUseSpriteBatcher && this.spriteBatcher !== null) {
+        if (this.spriteBatcher !== null) {
             this.canUseSpriteBatcher = this.spriteBatcher.isReady();
         }
 

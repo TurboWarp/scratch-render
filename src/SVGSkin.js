@@ -3,6 +3,7 @@ const twgl = require('twgl.js');
 const Skin = require('./Skin');
 const {loadSvgString, serializeSvgToString} = require('@turbowarp/scratch-svg-renderer');
 const ShaderManager = require('./ShaderManager');
+const {getBoxOfImage} = require('./VisibleBox');
 
 /**
  * All scaled renderings of the SVG are stored in an array. The 1.0 scale of
@@ -192,10 +193,19 @@ class SVGSkin extends Skin {
         return !!this._scaledMIPs[this._getMIPLevel(Math.max(Math.abs(scaleX), Math.abs(scaleY)))];
     }
 
+    _findVisibleBox () {
+        if (!this._svgImageLoaded || this._svgImage.naturalWidth <= 0 || this._svgImage.naturalHeight <= 0) {
+            return null;
+        }
+        // Not the size of the image, which can be rounded.
+        return getBoxOfImage(this._svgImage, this._size[0], this._size[1]);
+    }
+
     /**
      * Do a hard reset of the existing MIPs by deleting them.
      */
     resetMIPs () {
+        this._visibleBox = null;
         this._renderer.flushStampsOfSkin(this);
         this._scaledMIPs.forEach(oldMIP => this._renderer.gl.deleteTexture(oldMIP));
         this._scaledMIPs.length = 0;

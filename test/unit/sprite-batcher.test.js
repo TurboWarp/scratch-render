@@ -105,7 +105,7 @@ test('effects that change shapes', () => {
     add();
     batcher.addDrawable(drawable, {}, false, () => {});
     assert.deepEqual([0, 1, 2, 3].map(i => getInstance(i)[7]), [0, 8, 61, 61]);
-    const getDistortion = i => Array.from(batcher._distortions.subarray(i * 6, (i + 1) * 6));
+    const getDistortion = i => Array.from(batcher._distortions.subarray(i * 10, (i * 10) + 6));
     const pi = Math.fround(Math.PI);
     assert.deepEqual(getDistortion(1), [1, -pi, 0, 1, 10, 20]);
     assert.deepEqual(getDistortion(2), [1.5, -pi, 2, 4, 10, 20]);

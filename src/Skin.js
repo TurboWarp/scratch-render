@@ -3,6 +3,8 @@ const twgl = require('twgl.js');
 const RenderConstants = require('./RenderConstants');
 const Silhouette = require('./Silhouette');
 
+const REQUESTS_BEFORE_VISIBLE_BOX = 8;
+
 class Skin {
     /**
      * Create a Skin, which stores and/or generates textures for use in rendering.
@@ -60,6 +62,15 @@ class Skin {
          * @type {number}
          */
         this._stampGeneration = -1;
+
+        /**
+         * See {@link getVisibleBox}. null if it is not known yet.
+         * @type {Float32Array|null}
+         */
+        this._visibleBox = null;
+
+        /** How often {@link getVisibleBox} was called. */
+        this._visibleBoxRequests = 0;
 
         /**
          * Convex hull of a drawable with this skin and without effects, see
@@ -172,6 +183,26 @@ class Skin {
         return true;
     }
 
+    /**
+     * Get the part of this skin that can have visible pixels, in texture coordinates. See VisibleBox.js. Finding it
+     * takes a while, so only call this if it could save a lot. The first calls return null, because it's not worth it
+     * for a skin that isn't used often.
+     * @returns {Float32Array|null} The box or null if it is not known.
+     */
+    getVisibleBox () {
+        if (this._visibleBox === null && ++this._visibleBoxRequests > REQUESTS_BEFORE_VISIBLE_BOX) {
+            this._visibleBox = this._findVisibleBox();
+        }
+        return this._visibleBox;
+    }
+
+    /**
+     * @returns {Float32Array|null} The box or null if this kind of skin can't find it.
+     */
+    _findVisibleBox () {
+        return null;
+    }
+
     emitWasAltered () {
         this._renderer.skinWasAltered(this);
     }
@@ -201,6 +232,7 @@ class Skin {
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
 
         this._silhouette.update(textureData);
+        this._visibleBox = null;
     }
 
     /**

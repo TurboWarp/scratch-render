@@ -13,6 +13,7 @@ out vec4 fragColor;
 
 const float epsilon = 1e-3;
 
+#ifdef ENABLE_color
 // These are explained in sprite.frag.
 vec3 convertRGB2HSV(vec3 rgb)
 {
@@ -42,20 +43,26 @@ vec3 convertHSV2RGB(vec3 hsv)
 	float c = hsv.z * hsv.y;
 	return rgb * c + hsv.z - c;
 }
+#endif // ENABLE_color
 // Effects that change where the skin is read. Bits of EFFECT_FISHEYE and so on.
 const vec2 kCenter = vec2(0.5, 0.5);
 
 vec2 distort(int effects, vec2 texcoord0)
 {
+	#ifdef ENABLE_mosaic
 	if ((effects & 32) != 0) {
 		texcoord0 = fract(v_distortion.w * texcoord0);
 	}
+	#endif // ENABLE_mosaic
 
+	#ifdef ENABLE_pixelate
 	if ((effects & 16) != 0) {
 		vec2 pixelTexelSize = v_skinSize / v_distortion.z;
 		texcoord0 = (floor(texcoord0 * pixelTexelSize) + kCenter) / pixelTexelSize;
 	}
+	#endif // ENABLE_pixelate
 
+	#ifdef ENABLE_whirl
 	if ((effects & 8) != 0) {
 		const float kRadius = 0.5;
 		vec2 offset = texcoord0 - kCenter;
@@ -70,7 +77,9 @@ vec2 distort(int effects, vec2 texcoord0)
 		);
 		texcoord0 = rotationMatrix * offset + kCenter;
 	}
+	#endif // ENABLE_whirl
 
+	#ifdef ENABLE_fisheye
 	if ((effects & 4) != 0) {
 		vec2 vec = (texcoord0 - kCenter) / kCenter;
 		float vecLength = length(vec);
@@ -78,6 +87,7 @@ vec2 distort(int effects, vec2 texcoord0)
 		vec2 unit = vec / vecLength;
 		texcoord0 = kCenter + r * unit * kCenter;
 	}
+	#endif // ENABLE_fisheye
 
 	return texcoord0;
 }
@@ -94,6 +104,7 @@ SKIN_CASES
 
 void main()
 {
+	#ifdef ENABLE_lines
 	if (v_info.w < 0.0) {
 		float d = ((v_texCoord.x - clamp(v_texCoord.x, 0.0, v_info.y)) * 0.5) + 0.5;
 		float line = distance(vec2(0.5), vec2(d, v_texCoord.y)) * 2.0;
@@ -101,18 +112,19 @@ void main()
 		fragColor = v_look * clamp(1.0 - line, 0.0, 1.0);
 		return;
 	}
+	#endif // ENABLE_lines
 
 	int effects = int(v_info.w);
-	vec2 texCoord = v_texCoord;
-	if (effects > 3) {
-		texCoord = distort(effects, texCoord);
-	}
-	fragColor = readSkin(int(v_info.z), texCoord);
+	fragColor = readSkin(int(v_info.z), distort(effects, v_texCoord));
+
+	// Large sprites are often mostly empty. The rest would not change anything there, but still take time.
+	if (fragColor == vec4(0.0)) discard;
 
 	// Bits of EFFECT_COLOR and EFFECT_BRIGHTNESS
 	if ((effects & 3) != 0) {
 		fragColor.rgb = clamp(fragColor.rgb / (fragColor.a + epsilon), 0.0, 1.0);
 
+		#ifdef ENABLE_color
 		if ((effects & 1) != 0) {
 			vec3 hsv = convertRGB2HSV(fragColor.xyz);
 			const float minLightness = 0.11 / 2.0;
@@ -123,6 +135,7 @@ void main()
 			if (hsv.x < 0.0) hsv.x += 1.0;
 			fragColor.rgb = convertHSV2RGB(hsv);
 		}
+		#endif // ENABLE_color
 
 		if ((effects & 2) != 0) {
 			fragColor.rgb = clamp(fragColor.rgb + vec3(v_look.y), vec3(0), vec3(1));

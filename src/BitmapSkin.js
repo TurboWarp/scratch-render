@@ -1,6 +1,7 @@
 const twgl = require('twgl.js');
 
 const Skin = require('./Skin');
+const {getBoxOfPixels} = require('./VisibleBox');
 
 class BitmapSkin extends Skin {
     /**
@@ -43,6 +44,12 @@ class BitmapSkin extends Skin {
      */
     getTexture (scale) {
         return this._texture || super.getTexture();
+    }
+
+    _findVisibleBox () {
+        this._silhouette.unlazy();
+        const {_colorData: data, _width: width, _height: height} = this._silhouette;
+        return data ? getBoxOfPixels(data, width, height) : null;
     }
 
     /**

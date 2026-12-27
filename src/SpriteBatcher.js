@@ -1,5 +1,6 @@
 const ShaderManager = require('./ShaderManager');
 const StampBuffer = require('./StampBuffer');
+const {distortBox} = require('./VisibleBox');
 const log = require('./util/log');
 
 const {STAMP_BYTES, FIELDS} = StampBuffer;
@@ -24,12 +25,13 @@ const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const MAX_INSTANCES = 16384;
 
 /**
- * Effects that change shapes are rare, so they have a buffer of their own which is only used if something needs it:
+ * Things that are rare have a buffer of their own which is only used if something needs it:
  * - a_distortion: fisheye, whirl, pixelate, mosaic
  * - a_skinSize: width and height of the skin
- * Only instances that have one of these effects have valid values.
+ * - a_part: the part of the skin that has to be drawn as left, top, right, bottom in texture coordinates
+ * Only instances that need them have valid values.
  */
-const DISTORTION_FLOATS = 6;
+const DISTORTION_FLOATS = 10;
 const DISTORTION_BYTES = DISTORTION_FLOATS * 4;
 
 /** Effects in a_info. The shader has the same numbers. */
@@ -39,6 +41,35 @@ const EFFECT_FISHEYE = 4;
 const EFFECT_WHIRL = 8;
 const EFFECT_PIXELATE = 16;
 const EFFECT_MOSAIC = 32;
+/** Not an effect: only a_part of the skin has to be drawn. */
+const EFFECT_PART = 64;
+
+/** If at least this many pixels are covered, it can be worth to find out which part of the skin is visible. */
+const LARGE_AREA = 20000;
+/** Only draw a part if it is at most this much of the skin. */
+const SMALL_PART = 0.8;
+
+/**
+ * There is a shader for everything, and there are shaders with only some of these parts, which are quicker for the GPU.
+ * The ones for effects have the same number as EFFECT_*.
+ */
+const FEATURE_LINES = 2;
+const FEATURE_MANY_SKINS = 64;
+const FEATURE_EFFECTS = EFFECT_COLOR | EFFECT_FISHEYE | EFFECT_WHIRL | EFFECT_PIXELATE | EFFECT_MOSAIC;
+const ALL_FEATURES = FEATURE_LINES | FEATURE_MANY_SKINS | FEATURE_EFFECTS;
+
+/** Names in the shader */
+const FEATURE_NAMES = [
+    [EFFECT_COLOR, 'color'],
+    [FEATURE_LINES, 'lines'],
+    [EFFECT_FISHEYE, 'fisheye'],
+    [EFFECT_WHIRL, 'whirl'],
+    [EFFECT_PIXELATE, 'pixelate'],
+    [EFFECT_MOSAIC, 'mosaic']
+];
+
+/** How often a set of features has to be used until it gets a shader of its own. */
+const USES_BEFORE_COMPILING = 10;
 
 /**
  * @param {number} effects Bitmask of ShaderManager.EFFECT_INFO with at least one effect that changes the shape
@@ -74,6 +105,7 @@ const fround = Math.fround;
 /** Passed to Skin#useNearest instead of a drawable. */
 const __stamped = {enabledEffects: 0, _direction: 90};
 const __scale = [0, 0];
+const __part = [0, 0, 1, 1];
 
 /**
  * Draws many sprites with few WebGL calls: up to 16 different textures and any number of sprites in one draw call. The
@@ -90,28 +122,21 @@ class SpriteBatcher {
         this._gl = gl;
 
         /**
-         * There is just one program for everything, because compiling takes 100 ms and more with some drivers.
-         * @type {WebGLProgram|null}
+         * Shaders by the features they have. The one with ALL_FEATURES can always be used.
+         * @type {Map<number, {program: WebGLProgram, isReady: boolean, hasFailed: boolean}>}
          */
-        this._program = null;
-        this._shaders = [];
-        this._isReady = false;
-        this._hasFailed = false;
-        this._framesWaited = 0;
-        this._projectionLocation = null;
-        this._stageSizeLocation = null;
-        this._skinsLocation = null;
-
-        /** Which texture unit each sampler of the shader uses. */
-        this._unitMap = new Int32Array(MAX_UNITS);
-        /** For how many units _unitMap was made. */
-        this._unitMapCount = 0;
+        this._programs = new Map();
+        /** How often each set of features was used. */
+        this._uses = new Map();
+        this._parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
 
         this._instances = new Float32Array(MAX_INSTANCES * INSTANCE_FLOATS);
         this._instanceCount = 0;
         /** Same order as _instances. Created when it is needed. */
         this._distortions = null;
         this._hasDistortions = false;
+        /** Bitmask of FEATURE_* that the instances need. */
+        this._features = 0;
 
         /**
          * What has to be drawn, in order. For sprites: index of the first instance and number of instances.
@@ -156,8 +181,9 @@ class SpriteBatcher {
             gl.vertexAttribDivisor(i, 1);
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, this._distortionBuffer);
-        gl.vertexAttribDivisor(4, 1);
-        gl.vertexAttribDivisor(5, 1);
+        for (let i = 4; i <= 6; i++) {
+            gl.vertexAttribDivisor(i, 1);
+        }
         gl.bindVertexArray(null);
 
         // The same texture can be needed with and without smoothing. Samplers also leave the parameters of the
@@ -275,11 +301,30 @@ class SpriteBatcher {
             const y = (sin * adjustedX) + (cos * adjustedY) + f32[word + FIELDS.Y];
 
             // Skip stamps that are outside of the stage. This is also false if something is NaN.
-            const visible = (
-                Math.abs(x) - ((Math.abs(m0) + Math.abs(m4)) / 2) < halfWidth &&
-                Math.abs(y) - ((Math.abs(m1) + Math.abs(m5)) / 2) < halfHeight
-            );
+            const reachX = (Math.abs(m0) + Math.abs(m4)) / 2;
+            const reachY = (Math.abs(m1) + Math.abs(m5)) / 2;
+            const visible = Math.abs(x) - reachX < halfWidth && Math.abs(y) - reachY < halfHeight;
             if (!visible) continue;
+
+            let hasPart = false;
+            const coveredArea = (
+                (Math.min(halfWidth, x + reachX) - Math.max(-halfWidth, x - reachX)) *
+                (Math.min(halfHeight, y + reachY) - Math.max(-halfHeight, y - reachY))
+            );
+            if (coveredArea > LARGE_AREA && (effects & (PIXELATE_MASK | MOSAIC_MASK)) === 0) {
+                const box = skin.getVisibleBox();
+                if (box !== null) {
+                    distortBox(
+                        box,
+                        // Two pixels of the pen layer. The texture can have pixels that are twice as large.
+                        2 / Math.max(1, Math.min(Math.abs(scaledWidth), Math.abs(scaledHeight))),
+                        (effects & FISHEYE_MASK) === 0 ? 1 : f32[word + FIELDS.FISHEYE],
+                        (effects & WHIRL_MASK) === 0 ? 0 : f32[word + FIELDS.WHIRL],
+                        __part
+                    );
+                    hasPart = (__part[2] - __part[0]) * (__part[3] - __part[1]) < SMALL_PART;
+                }
+            }
 
             if (sameSize) {
                 __scale[0] = scaleX;
@@ -310,8 +355,15 @@ class SpriteBatcher {
             instances[index + 9] = brightness;
             instances[index + 10] = ghost;
 
+            this._features |= effectBits & EFFECT_COLOR;
+            if (hasPart) {
+                instances[index + 7] += EFFECT_PART;
+                this._setPart(__part);
+            }
             if ((effects & SHAPE_MASK) !== 0) {
-                instances[index + 7] += getDistortionBits(effects);
+                const bits = getDistortionBits(effects);
+                this._features |= bits;
+                instances[index + 7] += bits;
                 this._setDistortion(
                     f32[word + FIELDS.FISHEYE],
                     f32[word + FIELDS.WHIRL],
@@ -328,6 +380,30 @@ class SpriteBatcher {
     }
 
     /**
+     * @returns {number} Index of the last instance in _distortions
+     * @private
+     */
+    _useDistortions () {
+        if (this._distortions === null) {
+            this._distortions = new Float32Array(MAX_INSTANCES * DISTORTION_FLOATS);
+        }
+        this._hasDistortions = true;
+        return (this._instanceCount - 1) * DISTORTION_FLOATS;
+    }
+
+    /**
+     * Only draw a part of the last instance.
+     * @param {Array<number>} part See a_part
+     * @private
+     */
+    _setPart (part) {
+        const index = this._useDistortions();
+        for (let i = 0; i < 4; i++) {
+            this._distortions[index + 6 + i] = part[i];
+        }
+    }
+
+    /**
      * Add effects that change the shape to the last instance.
      * @param {number} fisheye As in Drawable#_uniforms, like the others
      * @param {number} whirl See above
@@ -337,12 +413,8 @@ class SpriteBatcher {
      * @private
      */
     _setDistortion (fisheye, whirl, pixelate, mosaic, size) {
-        if (this._distortions === null) {
-            this._distortions = new Float32Array(MAX_INSTANCES * DISTORTION_FLOATS);
-        }
-        this._hasDistortions = true;
+        const index = this._useDistortions();
         const distortions = this._distortions;
-        const index = (this._instanceCount - 1) * DISTORTION_FLOATS;
         distortions[index] = fisheye;
         distortions[index + 1] = whirl;
         distortions[index + 2] = pixelate;
@@ -396,8 +468,11 @@ class SpriteBatcher {
         instances[index + 9] = uniforms.u_brightness;
         instances[index + 10] = ghost;
 
+        this._features |= effectBits & EFFECT_COLOR;
         if ((effects & SHAPE_MASK) !== 0) {
-            instances[index + 7] += getDistortionBits(effects);
+            const bits = getDistortionBits(effects);
+            this._features |= bits;
+            instances[index + 7] += bits;
             this._setDistortion(
                 uniforms.u_fisheye,
                 uniforms.u_whirl,
@@ -427,6 +502,7 @@ class SpriteBatcher {
             if (this._instanceCount === MAX_INSTANCES) {
                 flush();
             }
+            this._features |= FEATURE_LINES;
             const index = this._instanceCount++ * INSTANCE_FLOATS;
             instances[index] = lines[i + 6];
             instances[index + 1] = lines[i + 7];
@@ -524,6 +600,7 @@ class SpriteBatcher {
     clear () {
         this._instanceCount = 0;
         this._hasDistortions = false;
+        this._features = 0;
         this._drawCount = 0;
         // Don't keep textures alive.
         this._bindTextures.fill(null, 0, this._bindCount);
@@ -599,6 +676,7 @@ class SpriteBatcher {
                 gl.bindBuffer(gl.ARRAY_BUFFER, this._distortionBuffer);
                 gl.vertexAttribPointer(4, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset);
                 gl.vertexAttribPointer(5, 2, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 16);
+                gl.vertexAttribPointer(6, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 24);
                 gl.bindBuffer(gl.ARRAY_BUFFER, this._instanceBuffer);
             }
             const offset = start * INSTANCE_BYTES;
@@ -628,20 +706,21 @@ class SpriteBatcher {
      */
     _enter (projection, stageSize, units) {
         const gl = this._gl;
-        gl.useProgram(this._program);
-        gl.uniformMatrix4fv(this._projectionLocation, false, projection);
-        gl.uniform2f(this._stageSizeLocation, stageSize[0], stageSize[1]);
-        if (this._unitMapCount !== units) {
+        const info = this._getProgram(this._features | (units > 1 ? FEATURE_MANY_SKINS : 0));
+        gl.useProgram(info.program);
+        gl.uniformMatrix4fv(info.projection, false, projection);
+        gl.uniform2f(info.stageSize, stageSize[0], stageSize[1]);
+        if (info.units !== units && units !== 0) {
             // Units that aren't used could have no texture, or the one that we are drawing to.
-            this._unitMap.fill(0);
+            info.unitMap.fill(0);
             for (let i = 0; i < units; i++) {
-                this._unitMap[i] = i;
+                info.unitMap[i] = i;
             }
-            gl.uniform1iv(this._skinsLocation, this._unitMap);
-            this._unitMapCount = units;
+            gl.uniform1iv(info.skins, info.unitMap);
+            info.units = units;
         }
         gl.bindVertexArray(this._vao);
-        for (let i = 4; i <= 5; i++) {
+        for (let i = 4; i <= 6; i++) {
             if (this._hasDistortions) {
                 gl.enableVertexAttribArray(i);
             } else {
@@ -668,51 +747,86 @@ class SpriteBatcher {
     }
 
     /**
-     * Compiling the shader takes a while, so that happens in the background. Call this once per frame. The first call
+     * Compiling shaders takes a while, so that happens in the background. Call this once per frame. The first call
      * starts it.
      * @returns {boolean} true if {@link draw} can be used.
      */
     isReady () {
-        if (this._isReady || this._hasFailed) {
-            return this._isReady;
-        }
-
-        const gl = this._gl;
-        if (this._program === null) {
-            this._startCompiling();
+        const main = this._programs.get(ALL_FEATURES);
+        if (!main) {
+            this._compile(ALL_FEATURES);
             return false;
         }
-
-        const extension = gl.getExtension('KHR_parallel_shader_compile');
-        const isDone = extension ?
-            gl.getProgramParameter(this._program, extension.COMPLETION_STATUS_KHR) :
-            ++this._framesWaited >= MAX_FRAMES_TO_WAIT;
-        if (!isDone && !gl.isContextLost()) {
-            return false;
+        for (const info of this._programs.values()) {
+            if (!info.isReady && !info.hasFailed) {
+                this._checkProgram(info);
+            }
         }
-
-        if (!gl.getProgramParameter(this._program, gl.LINK_STATUS)) {
-            // Everything can also be drawn without this, so it's not a reason to stop.
-            this._hasFailed = true;
-            log.error('Could not compile batch shader', ...this._shaders.map(i => gl.getShaderInfoLog(i)));
-            return false;
-        }
-        this._projectionLocation = gl.getUniformLocation(this._program, 'u_projectionMatrix');
-        this._stageSizeLocation = gl.getUniformLocation(this._program, 'u_stageSize');
-        this._skinsLocation = gl.getUniformLocation(this._program, 'u_skins[0]');
-        this._isReady = true;
-        return true;
+        return main.isReady;
     }
 
     /**
+     * @param {number} features Bitmask of FEATURE_*
+     * @returns {object} The best program that is ready
      * @private
      */
-    _startCompiling () {
+    _getProgram (features) {
+        const info = this._programs.get(features);
+        if (info) {
+            return info.isReady ? info : this._programs.get(ALL_FEATURES);
+        }
+        const uses = (this._uses.get(features) || 0) + 1;
+        this._uses.set(features, uses);
+        if (uses >= USES_BEFORE_COMPILING) {
+            this._compile(features);
+        }
+        return this._programs.get(ALL_FEATURES);
+    }
+
+    /**
+     * Find out if a program is ready.
+     * @param {object} info A program from _programs that isn't ready
+     * @private
+     */
+    _checkProgram (info) {
+        const gl = this._gl;
+        const {program} = info;
+        const isDone = this._parallelCompile ?
+            gl.getProgramParameter(program, this._parallelCompile.COMPLETION_STATUS_KHR) :
+            ++info.framesWaited >= MAX_FRAMES_TO_WAIT;
+        if (!isDone && !gl.isContextLost()) {
+            return;
+        }
+
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            // Everything can also be drawn without this, so it's not a reason to stop.
+            info.hasFailed = true;
+            log.error('Could not compile batch shader', ...info.shaders.map(i => gl.getShaderInfoLog(i)));
+            return;
+        }
+        info.projection = gl.getUniformLocation(program, 'u_projectionMatrix');
+        info.stageSize = gl.getUniformLocation(program, 'u_stageSize');
+        info.skins = gl.getUniformLocation(program, 'u_skins[0]');
+        info.isReady = true;
+    }
+
+    /**
+     * Start compiling a program.
+     * @param {number} features Bitmask of FEATURE_*
+     * @private
+     */
+    _compile (features) {
+        const skinCount = (features & FEATURE_MANY_SKINS) === 0 ? 1 : MAX_UNITS;
         const cases = [];
-        for (let i = 0; i < MAX_UNITS; i++) {
+        for (let i = 0; i < skinCount; i++) {
             cases.push(`case ${i}: return textureLod(u_skins[${i}], texCoord, 0.0);`);
         }
-        const defines = `#version 300 es\n#define SKIN_COUNT ${MAX_UNITS}\n`;
+        const defines = [
+            '#version 300 es',
+            `#define SKIN_COUNT ${skinCount}`,
+            ...FEATURE_NAMES.filter(i => (features & i[0]) !== 0).map(i => `#define ENABLE_${i[1]}`),
+            ''
+        ].join('\n');
         const fragmentShader = require('./shaders/batch.frag?raw').replace('SKIN_CASES', cases.join('\n'));
 
         const gl = this._gl;
@@ -722,14 +836,28 @@ class SpriteBatcher {
             gl.compileShader(shader);
             return shader;
         };
-        this._shaders = [
+        const shaders = [
             compile(gl.VERTEX_SHADER, require('./shaders/batch.vert?raw')),
             compile(gl.FRAGMENT_SHADER, fragmentShader)
         ];
-        this._program = gl.createProgram();
-        this._shaders.forEach(i => gl.attachShader(this._program, i));
+        const program = gl.createProgram();
+        shaders.forEach(i => gl.attachShader(program, i));
         // Don't ask for any result here because that would wait for it.
-        gl.linkProgram(this._program);
+        gl.linkProgram(program);
+        this._programs.set(features, {
+            program,
+            shaders,
+            isReady: false,
+            hasFailed: false,
+            framesWaited: 0,
+            projection: null,
+            stageSize: null,
+            skins: null,
+            /** Which texture unit each sampler of the shader uses. All use 0 by default. */
+            unitMap: new Int32Array(skinCount),
+            /** For how many units unitMap was made. */
+            units: 1
+        });
     }
 }
 

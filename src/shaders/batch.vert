@@ -11,6 +11,7 @@ layout(location = 2) in vec4 a_info;
 layout(location = 3) in vec4 a_look;
 layout(location = 4) in vec4 a_distortion;
 layout(location = 5) in vec2 a_skinSize;
+layout(location = 6) in vec4 a_part;
 
 out vec2 v_texCoord;
 flat out vec4 v_info;
@@ -26,6 +27,7 @@ void main() {
 	v_distortion = a_distortion;
 	v_skinSize = a_skinSize;
 
+	#ifdef ENABLE_lines
 	if (a_info.w < 0.0) {
 		// See DRAW_MODE_line in sprite.vert for explanations.
 		float thickness = a_info.x;
@@ -48,6 +50,17 @@ void main() {
 		gl_Position = vec4(position, 0, 1);
 		return;
 	}
+	#endif // ENABLE_lines
+
+	vec2 position = a_position;
+	v_texCoord = vec2(0.5 - a_position.x, a_position.y + 0.5);
+	if (a_info.w >= 64.0) { // EFFECT_PART is the highest bit
+		v_texCoord = vec2(
+			v_texCoord.x < 0.5 ? a_part.x : a_part.z,
+			v_texCoord.y < 0.5 ? a_part.y : a_part.w
+		);
+		position = vec2(0.5 - v_texCoord.x, v_texCoord.y - 0.5);
+	}
 
 	mat4 modelMatrix = mat4(
 		a_shape.x, a_shape.y, 0.0, 0.0,
@@ -55,6 +68,5 @@ void main() {
 		0.0, 0.0, 0.0, 0.0,
 		a_info.x, a_info.y, 0.0, 1.0
 	);
-	gl_Position = u_projectionMatrix * modelMatrix * vec4(a_position, 0, 1);
-	v_texCoord = vec2(0.5 - a_position.x, a_position.y + 0.5);
+	gl_Position = u_projectionMatrix * modelMatrix * vec4(position, 0, 1);
 }
