@@ -481,3 +481,17 @@ test('stage with the same number of pixels in other rows', () => {
     small.setPosition(0, 36);
     assert.equal(isTouching(), true);
 });
+
+test('questions about other drawables make listeners forget', () => {
+    const {renderer, small, large, ask, isValid} = setupListener();
+    small.updateVisible(true);
+    large.updateVisible(true);
+    const askLarge = () => renderer.isTouchingColor(large.id, [0, 0, 0], [255, 0, 0]);
+    askLarge();
+    ask();
+    ask();
+    assert.equal(isValid(), true);
+    // The colors were without the small one, but now they are without the large one.
+    askLarge();
+    assert.equal(isValid(), false);
+});
