@@ -156,6 +156,8 @@ class Shape {
         this.width = 0;
         this.height = 0;
         this.isNearest = false;
+        /** isTouching() is false if a pixel is further away from the bounds than this. */
+        this.reach = Infinity;
         /** The colors of the silhouette are what sampleColor4b() returns, apart from multiplying with alpha. */
         this.hasPlainColors = false;
 
@@ -295,6 +297,11 @@ class Shape {
         if (this.silhouetteVersion !== silhouette.version) {
             this.silhouetteVersion = silhouette.version;
             this.isNearest = drawable.isTouching === drawable._isTouchingNearest;
+            // The outermost pixels of silhouettes reach a bit out of the bounds. If there is only one in a row, that has
+            // no end.
+            const pixels = Math.min(silhouette._width, silhouette._height) - 1;
+            const size = this.halfWidth + this.halfHeight;
+            this.reach = this.isUsual && pixels > 0 && size < MAX_EXACT_SIZE ? ((size * 4) / pixels) + 2 : Infinity;
             this.isSimple = (
                 this.isUsual && isKnown && silhouette._colorData !== null &&
                 (drawable.enabledEffects & SHAPE_EFFECTS) === 0
@@ -324,6 +331,20 @@ class Shape {
             this.silhouetteVersion = -1;
             drawable.updateMatrix();
         }
+    }
+
+    /**
+     * Call prepare() first.
+     * @param {number} x
+     * @param {number} y
+     * @returns {boolean} false if isTouching() is false there for sure
+     */
+    isNear (x, y) {
+        const position = this.drawable._position;
+        return !(
+            Math.abs(x - this.offsetX - position[0]) > this.halfWidth + this.reach ||
+            Math.abs(y - this.offsetY - position[1]) > this.halfHeight + this.reach
+        );
     }
 
     /**
@@ -815,6 +836,8 @@ class Mask {
         this._stateVersions = [];
         /** @type {number[]} */
         this._silhouetteVersions = [];
+        /** @type {boolean[]} Whether Shape#prepare was called */
+        this._arePrepared = [];
         this.left = 0;
         this.bottom = 0;
         this.width = 0;
@@ -865,6 +888,7 @@ class Mask {
                 this.drawables[i] = drawable;
                 this._stateVersions[i] = drawable.stateVersion;
                 this._silhouetteVersions[i] = silhouetteVersion;
+                this._arePrepared[i] = false;
             }
         }
         if (isSame) return;
@@ -912,12 +936,11 @@ class Mask {
             const {left, right, bottom, top} = drawable.touchingBounds;
             const isInside = x >= left && x <= right && y >= bottom && y <= top;
             const shape = drawable.touchingShape;
-            // Without a convex hull, nothing is outside of the bounds.
-            if (!isInside && !shape.hasHull && shape.isUsual && shape.halfWidth + shape.halfHeight < MAX_EXACT_SIZE) {
-                continue;
+            if (!this._arePrepared[i]) {
+                shape.prepare();
+                this._arePrepared[i] = true;
             }
-            shape.prepare();
-            if (shape.isTouching(x, y)) {
+            if ((isInside || shape.isNear(x, y)) && shape.isTouching(x, y)) {
                 if (isInside) return FULL;
                 result = AMBIGUOUS_MASK;
             }
@@ -1484,7 +1507,7 @@ class TouchingQueries {
         const others = this._otherShapes;
         const own = this._ownBounds;
         const group = this._group;
-        group.length = 0;
+        let groupSize = 0;
         let count = 0;
         let left = Infinity;
         let right = -Infinity;
@@ -1499,7 +1522,7 @@ class TouchingQueries {
             if (kind === KIND_UNKNOWN) return null;
             const bounds = candidate.touchingBounds;
             if (!renderer.allowPrivateSkinAccess && candidate.skin.private) continue;
-            group.push(candidate);
+            group[groupSize++] = candidate;
             if (own.intersects(bounds)) {
                 left = Math.min(left, Math.max(own.left, bounds.left));
                 right = Math.max(right, Math.min(own.right, bounds.right));
@@ -1509,6 +1532,7 @@ class TouchingQueries {
             }
         }
         if (count === 0) return false;
+        group.length = groupSize;
         for (let i = 0; i < count; i++) others[i].prepare();
         shape.prepare();
 

@@ -267,8 +267,8 @@ test('same answers as the slow functions', () => {
             func(slow);
         };
         for (let i = 3 + int(4); i > 0; i--) {
-            const width = 1 + int(60);
-            const height = 1 + int(50);
+            const width = 1 + int(int(3) ? 60 : 4);
+            const height = 1 + int(int(3) ? 50 : 4);
             const pixels = [];
             const first = COLORS[int(COLORS.length)];
             const second = COLORS[int(COLORS.length)];
