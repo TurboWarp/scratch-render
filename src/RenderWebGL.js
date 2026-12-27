@@ -1909,6 +1909,14 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * @returns {boolean} true if Drawable.getFenceShape can be used to fence drawables. false if an extension replaced
+     * getFencedPositionOfDrawable.
+     */
+    hasNormalFencing () {
+        return this.getFencedPositionOfDrawable === originalGetFencedPosition;
+    }
+
+    /**
      * Clear a pen layer.
      * @param {int} penSkinID - the unique ID of a Pen Skin.
      */
@@ -2472,7 +2480,8 @@ class RenderWebGL extends EventEmitter {
 // :3
 RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreenSpace;
 
-// See canDrawPenLines
+// See hasNormalFencing and canDrawPenLines
+const originalGetFencedPosition = RenderWebGL.prototype.getFencedPositionOfDrawable;
 const originalPenLine = RenderWebGL.prototype.penLine;
 const originalPenPoint = RenderWebGL.prototype.penPoint;
 

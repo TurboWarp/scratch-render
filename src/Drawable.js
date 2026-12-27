@@ -2,6 +2,7 @@ const twgl = require('twgl.js');
 
 const Rectangle = require('./Rectangle');
 const RenderConstants = require('./RenderConstants');
+const Skin = require('./Skin');
 const ShaderManager = require('./ShaderManager');
 const EffectTransform = require('./EffectTransform');
 const log = require('./util/log');
@@ -13,6 +14,8 @@ const log = require('./util/log');
  */
 const __isTouchingPosition = twgl.v3.create();
 const FLOATING_POINT_ERROR_ALLOWANCE = 1e-6;
+
+const originalGetFenceBounds = Skin.prototype.getFenceBounds;
 
 /**
  * Convert a scratch space location into a texture space float.  Uses the
@@ -138,8 +141,9 @@ class Drawable {
         this._fenceReach = -Infinity;
 
         /**
-         * For those who remember the result of getFenceReach(). onFenceReachChanged() is called when it is outdated.
-         * @type {{onFenceReachChanged: function(): void}|null}
+         * For those who remember the results of getFenceReach() and getFenceShape(). onFenceReachChanged() is called
+         * when both are outdated, onDirectionChanged() when only the shape is.
+         * @type {{onFenceReachChanged: function(): void, onDirectionChanged: function(): void}|null}
          */
         this.fenceReachListener = null;
 
@@ -275,6 +279,30 @@ class Drawable {
         return this._fenceReach;
     }
 
+    /**
+     * What getFencedPositionOfDrawable needs to know about this drawable for any position.
+     * @param {Float64Array} result The box around the drawable has its middle at the position plus (result[2], result[3])
+     *   and reaches result[0] to the left and right and result[1] up and down.
+     * @returns {boolean} false if something is unusual, so that only getFencedPositionOfDrawable can fence it.
+     */
+    getFenceShape (result) {
+        if (!this._skin || this._skin.getFenceBounds !== originalGetFenceBounds) {
+            return false;
+        }
+        if (this._transformDirty) {
+            this._calculateTransform();
+        }
+        // See Rectangle.initFromModelMatrix and _calculateTransform.
+        const matrix = this._uniforms.u_modelMatrix;
+        const rotation = this._rotationMatrix;
+        const adjusted = this._rotationAdjusted;
+        result[0] = Math.abs(0.5 * matrix[0]) + Math.abs(0.5 * matrix[4]);
+        result[1] = Math.abs(0.5 * matrix[1]) + Math.abs(0.5 * matrix[5]);
+        result[2] = (rotation[0] * adjusted[0]) + (rotation[4] * adjusted[1]);
+        result[3] = (rotation[1] * adjusted[0]) + (rotation[5] * adjusted[1]);
+        return Number.isFinite(result[0] + result[1] + result[2] + result[3]);
+    }
+
     _fenceReachChanged () {
         if (this.fenceReachListener !== null) {
             this.fenceReachListener.onFenceReachChanged();
@@ -291,6 +319,9 @@ class Drawable {
             this._renderer.dirty = true;
             this._rotationTransformDirty = true;
             this.setTransformDirty();
+            if (this.fenceReachListener !== null) {
+                this.fenceReachListener.onDirectionChanged();
+            }
         }
     }
 
