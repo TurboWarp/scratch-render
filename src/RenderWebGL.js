@@ -12,6 +12,7 @@ const PenSkin = require('./PenSkin');
 const RenderConstants = require('./RenderConstants');
 const ShaderManager = require('./ShaderManager');
 const SVGSkin = require('./SVGSkin');
+const SpriteBatcher = require('./SpriteBatcher');
 const TextBubbleSkin = require('./TextBubbleSkin');
 const EffectTransform = require('./EffectTransform');
 const CanvasMeasurementProvider = require('./util/canvas-measurement-provider');
@@ -243,6 +244,21 @@ class RenderWebGL extends EventEmitter {
             enter: () => this._enterDrawBackground(),
             exit: () => this._exitDrawBackground()
         };
+
+        /**
+         * Draws many sprites at once. Created when it is used for the first time.
+         * @type {SpriteBatcher|null}
+         */
+        this._spriteBatcher = null;
+
+        /** @type {boolean} */
+        this._canUseSpriteBatcher = SpriteBatcher.isSupported(gl);
+
+        /**
+         * Changes every time that waiting stamps are drawn. See {@link flushStampsOfSkin}.
+         * @type {number}
+         */
+        this._stampGeneration = 0;
 
         /** @type {Array.<snapshotCallback>} */
         this._snapshotCallbacks = [];
@@ -671,6 +687,7 @@ class RenderWebGL extends EventEmitter {
 
     _reskin (skinId, newSkin) {
         const oldSkin = this._allSkins[skinId];
+        this.flushStampsOfSkin(oldSkin);
         this._allSkins[skinId] = newSkin;
 
         // Tell drawables to update
@@ -706,6 +723,7 @@ class RenderWebGL extends EventEmitter {
      */
     destroySkin (skinId) {
         const oldSkin = this._allSkins[skinId];
+        this.flushStampsOfSkin(oldSkin);
         oldSkin.dispose();
         delete this._allSkins[skinId];
     }
@@ -935,7 +953,50 @@ class RenderWebGL extends EventEmitter {
         return null;
     }
 
+    /**
+     * Stamps are drawn later to draw many of them at once. Call this before a skin changes.
+     * @param {Skin} skin The skin that is about to change.
+     */
+    flushStampsOfSkin (skin) {
+        if (skin && skin._stampGeneration === this._stampGeneration) {
+            this._doExitDrawRegion();
+        }
+    }
+
+    /** @returns {SpriteBatcher} The sprite batcher. Only use this if _canUseSpriteBatcher is true. */
+    get spriteBatcher () {
+        if (this._spriteBatcher === null) {
+            this._spriteBatcher = new SpriteBatcher(this._gl);
+        }
+        return this._spriteBatcher;
+    }
+
+    /**
+     * Check if SpriteBatcher will draw a drawable like _drawThese does. That is not the case if an extension replaced
+     * something. Does not check effects.
+     * @param {Drawable} drawable The drawable
+     * @returns {boolean} true if SpriteBatcher can be used.
+     */
+    canBatchDrawable (drawable) {
+        const skin = drawable.skin;
+        return (
+            this._canUseSpriteBatcher &&
+            this._drawThese === originals.drawThese &&
+            this._shaderManager.getShader === originals.getShader &&
+            this._shaderManager._buildShader === originals.buildShader &&
+            drawable.getUniforms === originals.getDrawableUniforms &&
+            drawable._calculateTransform === originals.calculateTransform &&
+            drawable._updateSkinScale === originals.updateSkinScale &&
+            skin.getUniforms === originals.getSkinUniforms &&
+            (
+                skin.getTexture === originals.getSVGTexture ||
+                skin.getTexture === originals.getBitmapTexture
+            )
+        );
+    }
+
     skinWasAltered (skin) {
+        this.flushStampsOfSkin(skin);
         // This is very hot function.
         for (let i = 0; i < this._drawList.length; i++) {
             const drawableId = this._drawList[i];
@@ -1959,6 +2020,13 @@ class RenderWebGL extends EventEmitter {
             return;
         }
 
+        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
+        if (skin.canBatchStamp(stampDrawable)) {
+            skin.addStamp(stampDrawable);
+            this.dirty = true;
+            return;
+        }
+
         const bounds = stampDrawable.getFastBounds();
         // Ideally we wouldn't need to check offscreenTouching at all here, but the camera extensions
         // do too many crazy things to risk changing this control flow.
@@ -1970,8 +2038,6 @@ class RenderWebGL extends EventEmitter {
         }
 
         this._doExitDrawRegion();
-
-        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
 
         const gl = this._gl;
         gl.bindFramebuffer(gl.FRAMEBUFFER, skin._framebuffer.framebuffer);
@@ -2442,6 +2508,21 @@ class RenderWebGL extends EventEmitter {
 
 // :3
 RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreenSpace;
+
+/**
+ * Extensions can replace these. See {@link RenderWebGL#canBatchDrawable}.
+ */
+const originals = {
+    drawThese: RenderWebGL.prototype._drawThese,
+    getShader: ShaderManager.prototype.getShader,
+    buildShader: ShaderManager.prototype._buildShader,
+    getDrawableUniforms: Drawable.prototype.getUniforms,
+    calculateTransform: Drawable.prototype._calculateTransform,
+    updateSkinScale: Drawable.prototype._updateSkinScale,
+    getSkinUniforms: Skin.prototype.getUniforms,
+    getSVGTexture: SVGSkin.prototype.getTexture,
+    getBitmapTexture: BitmapSkin.prototype.getTexture
+};
 
 /**
  * Values for setUseGPU()

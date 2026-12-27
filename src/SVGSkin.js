@@ -181,10 +181,19 @@ class SVGSkin extends Skin {
         return this._scaledMIPs[mipLevel] || super.getTexture();
     }
 
+    prepareStamp (scaleX, scaleY) {
+        // The largest texture is also used as the silhouette, so touching blocks can notice when it is created.
+        const scale = Math.min(Math.max(Math.abs(scaleX), Math.abs(scaleY)) / 100, this._maxTextureScale);
+        if (scale > this._largestMIPScale) {
+            this.getTexture([scaleX, scaleY]);
+        }
+    }
+
     /**
      * Do a hard reset of the existing MIPs by deleting them.
      */
     resetMIPs () {
+        this._renderer.flushStampsOfSkin(this);
         this._scaledMIPs.forEach(oldMIP => this._renderer.gl.deleteTexture(oldMIP));
         this._scaledMIPs.length = 0;
         this._largestMIPScale = 0;
@@ -200,6 +209,7 @@ class SVGSkin extends Skin {
     setSVG (svgData, rotationCenter) {
         const svgTag = loadSvgString(svgData);
         const svgText = serializeSvgToString(svgTag, this._renderer.customFonts);
+        this._renderer.flushStampsOfSkin(this);
         this._svgImageLoaded = false;
 
         const {x, y, width, height} = svgTag.viewBox.baseVal;

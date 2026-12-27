@@ -1,0 +1,158 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+
+// Mock `window` and `document.createElement` for twgl.js.
+global.window = {};
+global.document = {
+    createElement: () => ({getContext: () => {}})
+};
+
+const Drawable = require('../../src/Drawable');
+const SpriteBatcher = require('../../src/SpriteBatcher');
+const StampBuffer = require('../../src/StampBuffer');
+const MockSkin = require('../fixtures/MockSkin');
+
+const INSTANCE_FLOATS = 12;
+const LINE_FLOATS = 10;
+
+const setup = () => {
+    // Every property of the context is a function that does nothing.
+    const gl = new Proxy({}, {get: () => () => null});
+    const renderer = {
+        _xRight: 240,
+        _yTop: 180,
+        skinWasAltered: () => {},
+        flushStampsOfSkin: () => {}
+    };
+    const batcher = new SpriteBatcher(gl);
+    const stamps = new StampBuffer(new ArrayBuffer(100 * StampBuffer.STAMP_BYTES), 0, 100);
+    const skins = [];
+    const createDrawable = (size, center, texture = {}) => {
+        const skin = new MockSkin(skins.length, renderer);
+        skins.push(skin);
+        skin.size = size;
+        skin.rotationCenter = center;
+        skin.getTexture = () => texture;
+        const drawable = new Drawable(skins.length, renderer);
+        drawable.skin = skin;
+        return drawable;
+    };
+    const add = (lines = new Float32Array(0)) => {
+        batcher.addStamps(stamps, lines, lines.length, skins, 480, 360, 1, () => {
+            throw new Error('Did not expect to run out of space');
+        });
+    };
+    const getInstance = i => Array.from(
+        batcher._instances.subarray(i * INSTANCE_FLOATS, (i + 1) * INSTANCE_FLOATS)
+    );
+    return {batcher, stamps, createDrawable, add, getInstance};
+};
+
+test('uses the same matrix as Drawable', () => {
+    const {stamps, createDrawable, add, getInstance, batcher} = setup();
+    const expected = [];
+    const drawable = createDrawable([33.3, 71], new Float32Array([12.7, -3]));
+    for (const direction of [90, 0, -90, 180, 45, 12.345, -179.99]) {
+        for (const scale of [[100, 100], [-100, 100], [33.3, 33.3], [212.1, 7]]) {
+            drawable.updateDirection(direction);
+            drawable.updateScale(scale);
+            drawable.setPosition(12.4, -57.8);
+            stamps.add(drawable, 0);
+            const matrix = drawable.getUniforms().u_modelMatrix;
+            expected.push([0, 1, 4, 5, 12, 13].map(i => matrix[i]));
+        }
+    }
+    add();
+    assert.equal(batcher._instanceCount, expected.length);
+    assert.deepEqual(expected.map((_, i) => getInstance(i).slice(0, 6)), expected);
+});
+
+test('effects', () => {
+    const {stamps, createDrawable, add, getInstance, batcher} = setup();
+    const drawable = createDrawable([10, 10], [5, 5]);
+    stamps.add(drawable, 0);
+    drawable.updateEffect('ghost', 25);
+    stamps.add(drawable, 0);
+    drawable.updateEffect('ghost', 100);
+    stamps.add(drawable, 0); // invisible
+    drawable.updateEffect('ghost', 0);
+    drawable.updateEffect('color', 50);
+    stamps.add(drawable, 0);
+    drawable.updateEffect('brightness', -50);
+    stamps.add(drawable, 0);
+    add();
+    assert.equal(batcher._instanceCount, 4);
+    assert.deepEqual([0, 1, 2, 3].map(i => getInstance(i).slice(7, 11)), [
+        [0, 0, 0, 1],
+        [0, 0, 0, 0.75],
+        [1, 0.25, 0, 1],
+        [3, 0.25, -0.5, 1]
+    ]);
+});
+
+test('skips stamps outside of the stage and with invalid positions', () => {
+    const {stamps, createDrawable, add, batcher} = setup();
+    const drawable = createDrawable([10, 10], [5, 5]);
+    for (const [x, y] of [[246, 0], [0, -186], [NaN, 0], [Infinity, 0]]) {
+        drawable.setPosition(x, y);
+        stamps.add(drawable, 0);
+    }
+    add();
+    assert.equal(batcher._instanceCount, 0);
+    drawable.setPosition(244, -184);
+    stamps.add(drawable, 0);
+    add();
+    assert.equal(batcher._instanceCount, 1);
+});
+
+test('keeps the order of stamps and lines', () => {
+    const {stamps, createDrawable, add, getInstance, batcher} = setup();
+    const lineCount = 1503;
+    const lines = new Float32Array(lineCount * LINE_FLOATS);
+    for (let i = 0; i < lineCount; i++) {
+        lines[(i * LINE_FLOATS) + 6] = i;
+    }
+    const drawable = createDrawable([10, 10], [5, 5]);
+    stamps.add(drawable, 1 * LINE_FLOATS);
+    stamps.add(drawable, 1 * LINE_FLOATS);
+    stamps.add(drawable, 2 * LINE_FLOATS);
+    stamps.add(drawable, 1502 * LINE_FLOATS);
+    add(lines);
+    batcher._endSprites();
+
+    const order = [];
+    for (let i = 0; i < batcher._drawCount; i++) {
+        const {isLines, start, end} = batcher._draws[i];
+        if (isLines) {
+            order.push(`lines ${start / LINE_FLOATS} to ${end / LINE_FLOATS}`);
+        } else {
+            for (let j = start; j < end; j++) {
+                const instance = getInstance(j);
+                order.push(instance[7] === -1 ? `line ${instance[0]}` : 'stamp');
+            }
+        }
+    }
+    assert.deepEqual(order, [
+        'line 0', 'stamp', 'stamp', 'line 1', 'stamp', 'lines 2 to 1502', 'stamp', 'line 1502'
+    ]);
+});
+
+test('replaces the least recently used texture when all units are taken', () => {
+    const {stamps, createDrawable, add, getInstance, batcher} = setup();
+    const drawables = [];
+    for (let i = 0; i < 18; i++) {
+        drawables.push(createDrawable([10, 10], [5, 5]));
+    }
+    // 0 to 15 fill all units. 16 needs a new draw call and replaces 0. 1 is still there. 17 replaces 2.
+    const order = [...drawables.keys()].slice(0, 17).concat(1, 17, 1);
+    for (const i of order) {
+        stamps.add(drawables[i], 0);
+    }
+    add();
+    batcher._endSprites();
+    assert.deepEqual(
+        batcher._draws.slice(0, batcher._drawCount).map(i => [i.start, i.end, i.bindEnd]),
+        [[0, 16, 16], [16, 20, 18]]
+    );
+    assert.deepEqual([16, 17, 18, 19].map(i => getInstance(i)[6]), [0, 1, 2, 1]);
+});

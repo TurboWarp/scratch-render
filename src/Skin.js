@@ -53,6 +53,13 @@ class Skin {
          * Whether this skin might include private information about the user.
          */
         this.private = false;
+
+        /**
+         * Used by {@link RenderWebGL#flushStampsOfSkin} to find out if there are stamps of this skin that haven't
+         * been drawn yet.
+         * @type {number}
+         */
+        this._stampGeneration = -1;
     }
 
     /**
@@ -149,6 +156,16 @@ class Skin {
         return this._uniforms;
     }
 
+    /**
+     * Called when a drawable with this skin is stamped, which can be long before the stamp is really drawn.
+     * If drawing at this scale has effects on anything else, they must happen here.
+     * @param {number} scaleX - The horizontal scale in percent, relative to the pen layer's pixels.
+     * @param {number} scaleY - The vertical scale in percent, relative to the pen layer's pixels.
+     */
+    prepareStamp (scaleX, scaleY) {
+        // Nothing to do by default.
+    }
+
     emitWasAltered () {
         this._renderer.skinWasAltered(this);
     }
@@ -168,6 +185,8 @@ class Skin {
     _setTexture (textureData) {
         const gl = this._renderer.gl;
 
+        this._renderer.flushStampsOfSkin(this);
+
         gl.bindTexture(gl.TEXTURE_2D, this._texture);
         // Premultiplied alpha is necessary for proper blending.
         // See http://www.realtimerendering.com/blog/gpus-prefer-premultiplication/
@@ -183,6 +202,8 @@ class Skin {
      * @fires Skin.event:WasAltered
      */
     setEmptyImageData () {
+        this._renderer.flushStampsOfSkin(this);
+
         // Free up the current reference to the _texture
         this._texture = null;
 

@@ -1,0 +1,110 @@
+/**
+ * @fileoverview
+ * Stamps that are waiting to be drawn onto the pen layer.
+ *
+ * The buffer is plain memory without any objects in it, so that something other than JavaScript could write it: a
+ * WebAssembly version of the stamp block can append records to its own memory, and SpriteBatcher#addStamps can read them
+ * from there through a StampBuffer that views the same memory.
+ *
+ * Each stamp is STAMP_BYTES long, starts at a multiple of 8, and is little endian (like typed arrays on every
+ * platform with WebGL):
+ *
+ * | Byte | Type | Name          | Meaning
+ * | ---- | ---- | ------------- | -------
+ * | 0    | i32  | SKIN          | ID of the skin
+ * | 4    | i32  | LINES_BEFORE  | How much of the buffer of pen lines (in floats, PenSkin#attribute_index) was used
+ * | 8    | f64  | DIRECTION     | Direction as in Drawable#_direction, so after applying the rotation style
+ * | 16   | f32  | X             | Position as in Drawable#_position: rounded to integers, unless high quality pen is on
+ * | 20   | f32  | Y             |
+ * | 24   | f32  | SCALE_X       | Scale in percent as in Drawable#_scale. Negative if flipped by the rotation style
+ * | 28   | f32  | SCALE_Y       |
+ * | 32   | i32  | EFFECTS       | Bitmask of ShaderManager.EFFECT_INFO. Only effects of BATCHED_EFFECTS are possible
+ * | 36   | f32  | COLOR         | Values for the shader, after the converters of ShaderManager.EFFECT_INFO.
+ * | 40   | f32  | BRIGHTNESS    | Only have to be valid if their bit in EFFECTS is set.
+ * | 44   | f32  | GHOST         |
+ * | 48   |      |               | Unused, for the effects that change shapes
+ *
+ * Order: stamps are drawn in the order of the buffer. A stamp is drawn after the pen lines before LINES_BEFORE and before
+ * the other ones, so drawing lines doesn't need to know about stamps. Lines have the format of PenSkin#attribute_data.
+ *
+ * Rules for whoever writes records:
+ * - Everything that reads or changes the pen layer or a skin in the buffer has to draw the buffer first. That is what
+ *   leaving the draw region of the pen lines does.
+ * - Records don't check anything. Only add stamps that PenSkin#canBatchStamp would allow.
+ * - Skins can create textures of other sizes while the buffer is read. In SVGSkin, that decides how precise its
+ *   silhouette is, so call Skin#prepareStamp before something can touch the skin.
+ */
+
+const ShaderManager = require('./ShaderManager');
+
+const STAMP_BYTES = 64;
+
+// Indexes in 32-bit words, except DIRECTION in 64-bit words.
+const SKIN = 0;
+const LINES_BEFORE = 1;
+const DIRECTION = 1;
+const X = 4;
+const Y = 5;
+const SCALE_X = 6;
+const SCALE_Y = 7;
+const EFFECTS = 8;
+const COLOR = 9;
+const BRIGHTNESS = 10;
+const GHOST = 11;
+
+const BATCHED_EFFECTS = (
+    ShaderManager.EFFECT_INFO.color.mask |
+    ShaderManager.EFFECT_INFO.brightness.mask |
+    ShaderManager.EFFECT_INFO.ghost.mask
+);
+
+class StampBuffer {
+    /**
+     * @param {ArrayBuffer} buffer memory with the records
+     * @param {number} byteOffset where the first record starts
+     * @param {number} capacity maximum number of records
+     */
+    constructor (buffer, byteOffset, capacity) {
+        this.capacity = capacity;
+        this.count = 0;
+        this.i32 = new Int32Array(buffer, byteOffset, capacity * STAMP_BYTES / 4);
+        this.f32 = new Float32Array(buffer, byteOffset, capacity * STAMP_BYTES / 4);
+        this.f64 = new Float64Array(buffer, byteOffset, capacity * STAMP_BYTES / 8);
+    }
+
+    /**
+     * Add a stamp of a drawable. The caller has to make sure that there is space.
+     * @param {Drawable} drawable The drawable to stamp the way it looks right now.
+     * @param {number} linesBefore See above.
+     */
+    add (drawable, linesBefore) {
+        const index = this.count++;
+        const word = index * (STAMP_BYTES / 4);
+        const {i32, f32} = this;
+        const position = drawable._position;
+        const scale = drawable._scale;
+        const effects = drawable.enabledEffects;
+        i32[word + SKIN] = drawable._skin._id;
+        i32[word + LINES_BEFORE] = linesBefore;
+        this.f64[(index * (STAMP_BYTES / 8)) + DIRECTION] = drawable._direction;
+        f32[word + X] = position[0];
+        f32[word + Y] = position[1];
+        f32[word + SCALE_X] = scale[0];
+        f32[word + SCALE_Y] = scale[1];
+        i32[word + EFFECTS] = effects;
+        if (effects !== 0) {
+            const uniforms = drawable._uniforms;
+            f32[word + COLOR] = uniforms.u_color;
+            f32[word + BRIGHTNESS] = uniforms.u_brightness;
+            f32[word + GHOST] = uniforms.u_ghost;
+        }
+    }
+}
+
+StampBuffer.STAMP_BYTES = STAMP_BYTES;
+StampBuffer.BATCHED_EFFECTS = BATCHED_EFFECTS;
+StampBuffer.FIELDS = {
+    SKIN, LINES_BEFORE, DIRECTION, X, Y, SCALE_X, SCALE_Y, EFFECTS, COLOR, BRIGHTNESS, GHOST
+};
+
+module.exports = StampBuffer;

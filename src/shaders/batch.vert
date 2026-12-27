@@ -1,0 +1,58 @@
+// Draws many sprites, and pen lines between them, with one draw call. See SpriteBatcher.js for the attributes.
+// WebGL 2 only. The math is the same as in sprite.vert, so that everything ends up on the same pixels.
+precision highp float;
+
+uniform mat4 u_projectionMatrix;
+#ifdef ENABLE_lines
+uniform vec2 u_stageSize;
+#endif // ENABLE_lines
+
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in vec4 a_shape;
+layout(location = 2) in vec4 a_info;
+layout(location = 3) in vec4 a_look;
+
+out vec2 v_texCoord;
+flat out vec4 v_info;
+flat out vec4 v_look;
+
+const float epsilon = 1e-3;
+
+void main() {
+	v_info = a_info;
+	v_look = a_look;
+
+	#ifdef ENABLE_lines
+	if (a_info.w < 0.0) {
+		// See DRAW_MODE_line in sprite.vert for explanations.
+		float thickness = a_info.x;
+		float lineLength = a_info.y;
+		// Pen lines on their own are drawn as a triangle strip. X is flipped so that the diagonal is the same.
+		vec2 corner = vec2(0.5 - a_position.x, a_position.y + 0.5);
+		vec2 position = corner;
+		float expandedRadius = (thickness * 0.5) + 1.4142135623730951;
+		v_texCoord.x = mix(0.0, lineLength + (expandedRadius * 2.0), corner.x) - expandedRadius;
+		v_texCoord.y = ((corner.y - 0.5) * expandedRadius) + 0.5;
+		position.x *= lineLength + (2.0 * expandedRadius);
+		position.y *= 2.0 * expandedRadius;
+		position -= expandedRadius;
+		vec2 pointDiff = a_shape.zw;
+		pointDiff.x = (abs(pointDiff.x) < epsilon && abs(pointDiff.y) < epsilon) ? epsilon : pointDiff.x;
+		vec2 normalized = pointDiff / max(lineLength, epsilon);
+		position = mat2(normalized.x, normalized.y, -normalized.y, normalized.x) * position;
+		position += a_shape.xy;
+		position *= 2.0 / u_stageSize;
+		gl_Position = vec4(position, 0, 1);
+		return;
+	}
+	#endif // ENABLE_lines
+
+	mat4 modelMatrix = mat4(
+		a_shape.x, a_shape.y, 0.0, 0.0,
+		a_shape.z, a_shape.w, 0.0, 0.0,
+		0.0, 0.0, 0.0, 0.0,
+		a_info.x, a_info.y, 0.0, 1.0
+	);
+	gl_Position = u_projectionMatrix * modelMatrix * vec4(a_position, 0, 1);
+	v_texCoord = vec2(0.5 - a_position.x, a_position.y + 0.5);
+}
