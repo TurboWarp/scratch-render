@@ -184,6 +184,16 @@ class Skin {
     }
 
     /**
+     * Same as {@link hasTexture} for those who want to check many scales by themselves.
+     * @param {number} scale - The scaling factor to be used in one direction. The other one is not larger.
+     * @returns {Array<number>|null} hasTexture is true if the largest scale is above the first number and at most the
+     *   second one. null if it is false for this scale, or if this kind of skin can change without telling the renderer.
+     */
+    getTextureRange (scale) {
+        return null;
+    }
+
+    /**
      * Get the part of this skin that can have visible pixels, in texture coordinates. See VisibleBox.js. Finding it
      * takes a while, so only call this if it could save a lot. The first calls return null, because it's not worth it
      * for a skin that isn't used often.

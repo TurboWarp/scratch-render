@@ -163,8 +163,14 @@ class Drawable {
 
         /**
          * For those who remember the results of getFenceReach() and getFenceShape(). onFenceReachChanged() is called
-         * when both are outdated, onDirectionChanged() when only the shape is.
-         * @type {{onFenceReachChanged: function(): void, onDirectionChanged: function(): void}|null}
+         * when both are outdated, onDirectionChanged() when only the shape is. onPositionChanged() is called when it moves,
+         * and onStampChanged() when stamps might look different or need a clip rectangle for another reason.
+         * @type {{
+         *   onFenceReachChanged: function(): void,
+         *   onDirectionChanged: function(): void,
+         *   onPositionChanged: function(): void,
+         *   onStampChanged: function(): void
+         * }|null}
          */
         this.fenceReachListener = null;
 
@@ -299,6 +305,9 @@ class Drawable {
             this._transformDirty = true;
             this._inverseTransformDirty = true;
             this._transformedHullDirty = true;
+            if (this.fenceReachListener !== null) {
+                this.fenceReachListener.onPositionChanged();
+            }
         }
     }
 
@@ -351,6 +360,12 @@ class Drawable {
         result[2] = (rotation[0] * adjusted[0]) + (rotation[4] * adjusted[1]);
         result[3] = (rotation[1] * adjusted[0]) + (rotation[5] * adjusted[1]);
         return Number.isFinite(result[0] + result[1] + result[2] + result[3]);
+    }
+
+    _stampChanged () {
+        if (this.fenceReachListener !== null) {
+            this.fenceReachListener.onStampChanged();
+        }
     }
 
     _fenceReachChanged () {
@@ -422,6 +437,7 @@ class Drawable {
         }
         const converter = effectInfo.converter;
         this._uniforms[effectInfo.uniformName] = converter(rawValue);
+        this._stampChanged();
         if (effectInfo.shapeChanges) {
             this.setConvexHullDirty();
         }
@@ -690,6 +706,7 @@ class Drawable {
         this.ownChanges++;
         this._convexHullPoints = points;
         this._convexHullDirty = false;
+        this._stampChanged();
 
         // Re-create the "transformed hull points" array.
         // We only do this when the hull points change to avoid unnecessary allocations and GC.

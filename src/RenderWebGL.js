@@ -2379,6 +2379,58 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * Add many lines and stamps to a pen layer.
+     * @param {int} penSkinID - the unique ID of a Pen Skin.
+     * @param {Float32Array} lines - see {@link penLines}.
+     * @param {number} start - index where the first line starts.
+     * @param {number} end - index where the last line ends.
+     * @param {Int32Array} stamps - see {@link PenSkin#drawLinesAndStamps}.
+     * @param {number} firstWord - index where the first stamp starts.
+     * @param {number} count - number of stamps.
+     */
+    penLinesAndStamps (penSkinID, lines, start, end, stamps, firstWord, count) {
+        this._setPenDirty();
+        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
+        skin.drawLinesAndStamps(lines, start, end, stamps, firstWord, count);
+    }
+
+    /**
+     * @param {int} penSkinID - the unique ID of a Pen Skin. Does not need to exist.
+     * @returns {boolean} true if penLinesAndStamps can be used for drawables where {@link getStampRange} allows it.
+     */
+    canAddStamps (penSkinID) {
+        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
+        return !!skin &&
+            this.penStamp === originalPenStamp &&
+            this._drawThese === originals.drawThese &&
+            this._shaderManager.getShader === originals.getShader &&
+            this._shaderManager._buildShader === originals.buildShader &&
+            skin._canWait();
+    }
+
+    /**
+     * @param {int} penSkinID - the unique ID of a Pen Skin.
+     * @param {int} stampID - the unique ID of the Drawable to use as the stamp.
+     * @returns {Array<number>|null} null if only {@link penStamp} can stamp this drawable right now. Otherwise anybody can
+     *   make a record for it, also with other sizes if the largest scale in percent, multiplied with the quality of the
+     *   pen layer, is above the first number and at most the second one.
+     */
+    getStampRange (penSkinID, stampID) {
+        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
+        const drawable = this._allDrawables[stampID];
+        if (
+            !drawable.skin ||
+            !drawable.skin.isMetricsReady() ||
+            !skin.canBatchStamp(drawable) ||
+            !drawable.needsConvexHullPoints()
+        ) {
+            return null;
+        }
+        const [scaleX, scaleY] = drawable._scale;
+        return drawable.skin.getTextureRange(Math.max(Math.abs(scaleX), Math.abs(scaleY)) * skin.renderQuality);
+    }
+
+    /**
      * @param {int} penSkinID - the unique ID of a Pen Skin. Does not need to exist.
      * @returns {boolean} true if penLines can be used instead of penLine and penPoint. false if an extension replaced
      * one of the functions that would not be called anymore.
@@ -2986,6 +3038,7 @@ RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreen
 const originalGetFencedPosition = RenderWebGL.prototype.getFencedPositionOfDrawable;
 const originalPenLine = RenderWebGL.prototype.penLine;
 const originalPenPoint = RenderWebGL.prototype.penPoint;
+const originalPenStamp = RenderWebGL.prototype.penStamp;
 
 /**
  * Extensions can replace these. See {@link RenderWebGL#canBatchDrawable}.

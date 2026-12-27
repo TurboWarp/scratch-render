@@ -38,6 +38,10 @@ class BitmapSkin extends Skin {
         return [this._textureSize[0] / this._costumeResolution, this._textureSize[1] / this._costumeResolution];
     }
 
+    getTextureRange () {
+        return [-1, Infinity];
+    }
+
     /**
      * @param {Array<number>} scale - The scaling factors to be used.
      * @return {WebGLTexture} The GL texture representation of this skin when drawing at the given scale.

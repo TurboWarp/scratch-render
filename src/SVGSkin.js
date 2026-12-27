@@ -193,6 +193,21 @@ class SVGSkin extends Skin {
         return !!this._scaledMIPs[this._getMIPLevel(Math.max(Math.abs(scaleX), Math.abs(scaleY)))];
     }
 
+    getTextureRange (scale) {
+        const level = this._getMIPLevel(Math.abs(scale));
+        if (!this._scaledMIPs[level]) {
+            return null;
+        }
+        let low = level;
+        while (low > 0 && this._scaledMIPs[low - 1]) low--;
+        let high = level;
+        while (this._scaledMIPs[high + 1]) high++;
+        // The result of Math.log2 is rounded, so numbers slightly above a power of 2 can belong to either level.
+        const smallest = low === 0 ? -1 : Math.pow(2, low - 1 - INDEX_OFFSET) * 100 * (1 + 1e-9);
+        const largest = high >= this._getMIPLevel(Infinity) ? Infinity : Math.pow(2, high - INDEX_OFFSET) * 100;
+        return [smallest, largest];
+    }
+
     _findVisibleBox () {
         if (!this._svgImageLoaded || this._svgImage.naturalWidth <= 0 || this._svgImage.naturalHeight <= 0) {
             return null;

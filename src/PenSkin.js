@@ -35,6 +35,7 @@ const PEN_ATTRIBUTE_STRIDE_BYTES = PEN_ATTRIBUTE_STRIDE * 4;
 
 /** Maximum number of stamps that wait to be drawn together. */
 const MAX_STAMPS = 4096;
+const STAMP_WORDS = StampBuffer.STAMP_BYTES / 4;
 
 class PenSkin extends Skin {
     /**
@@ -507,6 +508,58 @@ class PenSkin extends Skin {
         drawable.skin._stampGeneration = this._renderer._stampGeneration;
 
         this._stamps.add(drawable, this.attribute_index, clip);
+    }
+
+    /**
+     * Add lines and stamps that somebody else already converted, in the correct order. The same as calling drawLine and
+     * {@link addStamp} for each of them.
+     * @param {Float32Array} lines - see {@link drawLines}.
+     * @param {number} start - index where the first line starts.
+     * @param {number} end - index where the last line ends.
+     * @param {Int32Array} stamps - records from StampBuffer. LINES_BEFORE is how much of the lines above is drawn before.
+     * @param {number} firstWord - index where the first record starts.
+     * @param {number} count - number of stamps.
+     */
+    drawLinesAndStamps (lines, start, end, stamps, firstWord, count) {
+        const {SKIN, LINES_BEFORE} = StampBuffer.FIELDS;
+        const skins = this._renderer._allSkins;
+        this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
+        this._createStampBuffer();
+        const waiting = this._stamps;
+
+        let lineIndex = start;
+        let word = firstWord;
+        const lastWord = firstWord + (count * STAMP_WORDS);
+        while (word < lastWord) {
+            const linesBefore = stamps[word + LINES_BEFORE];
+            if (start + linesBefore !== lineIndex) {
+                this.drawLines(lines, lineIndex, start + linesBefore);
+                lineIndex = start + linesBefore;
+            }
+            if (waiting.count === MAX_STAMPS) {
+                this._flushAll(false);
+            }
+
+            // Copy all stamps until the next line.
+            const limit = Math.min(lastWord, word + ((MAX_STAMPS - waiting.count) * STAMP_WORDS));
+            let runEnd = word + STAMP_WORDS;
+            while (runEnd < limit && stamps[runEnd + LINES_BEFORE] === linesBefore) runEnd += STAMP_WORDS;
+            const {i32} = waiting;
+            const difference = (waiting.count * STAMP_WORDS) - word;
+            if (runEnd - word <= STAMP_WORDS * 2) {
+                // Making a view is slower than copying a few numbers.
+                for (let i = word; i < runEnd; i++) i32[i + difference] = stamps[i];
+            } else {
+                i32.set(stamps.subarray(word, runEnd), word + difference);
+            }
+            const generation = this._renderer._stampGeneration;
+            for (; word < runEnd; word += STAMP_WORDS) {
+                i32[word + difference + LINES_BEFORE] = this.attribute_index;
+                skins[stamps[word + SKIN]]._stampGeneration = generation;
+                waiting.count++;
+            }
+        }
+        this.drawLines(lines, lineIndex, end);
     }
 
     _createStampBuffer () {
