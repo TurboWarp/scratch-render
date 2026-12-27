@@ -20,7 +20,7 @@
  * | 28   | f32  | SCALE_Y       |
  * | 32   | i32  | EFFECTS       | Bitmask of ShaderManager.EFFECT_INFO. Only effects of BATCHED_EFFECTS are possible
  * | 36   | f32  | COLOR         | Values for the shader, after the converters of ShaderManager.EFFECT_INFO.
- * | 40   | f32  | BRIGHTNESS    | Only have to be valid if their bit in EFFECTS is set.
+ * | 40   | f32  | BRIGHTNESS    | Ignored if their bit in EFFECTS is not set, but see below.
  * | 44   | f32  | GHOST         |
  * | 48   |      |               | Unused, for the effects that change shapes
  *
@@ -28,6 +28,9 @@
  * the other ones, so drawing lines doesn't need to know about stamps. Lines have the format of PenSkin#attribute_data.
  *
  * Rules for whoever writes records:
+ * - PenSkin compares the bytes of records with those of the previous frame to find out if it has to draw anything. Unused
+ *   parts should always have the same value.
+ * - Every change of the pen layer sets RenderWebGL#dirty. PenSkin#clear can wait like stamps do.
  * - Everything that reads or changes the pen layer or a skin in the buffer has to draw the buffer first. That is what
  *   leaving the draw region of the pen lines does.
  * - Records don't check anything. Only add stamps that PenSkin#canBatchStamp would allow.
@@ -84,6 +87,7 @@ class StampBuffer {
         const position = drawable._position;
         const scale = drawable._scale;
         const effects = drawable.enabledEffects;
+        const uniforms = drawable._uniforms;
         i32[word + SKIN] = drawable._skin._id;
         i32[word + LINES_BEFORE] = linesBefore;
         this.f64[(index * (STAMP_BYTES / 8)) + DIRECTION] = drawable._direction;
@@ -92,12 +96,9 @@ class StampBuffer {
         f32[word + SCALE_X] = scale[0];
         f32[word + SCALE_Y] = scale[1];
         i32[word + EFFECTS] = effects;
-        if (effects !== 0) {
-            const uniforms = drawable._uniforms;
-            f32[word + COLOR] = uniforms.u_color;
-            f32[word + BRIGHTNESS] = uniforms.u_brightness;
-            f32[word + GHOST] = uniforms.u_ghost;
-        }
+        f32[word + COLOR] = uniforms.u_color;
+        f32[word + BRIGHTNESS] = uniforms.u_brightness;
+        f32[word + GHOST] = uniforms.u_ghost;
     }
 }
 
