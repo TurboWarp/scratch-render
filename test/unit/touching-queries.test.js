@@ -384,11 +384,13 @@ test('settings make listeners forget', () => {
     renderer.offscreenTouching = true;
     assert.equal(isValid(), false);
     ask();
-    // The listener's calculations are only for the stage.
-    assert.equal(isValid(), false);
+    assert.equal(isValid(), true);
+    assert.equal(renderer.getTouchingState(0).isClamped, false);
     renderer.offscreenTouching = false;
+    assert.equal(isValid(), false);
     ask();
     assert.equal(isValid(), true);
+    assert.equal(renderer.getTouchingState(0).isClamped, true);
     renderer.setUseGpuMode(RenderWebGL.UseGpuModes.ForceCPU);
     assert.equal(isValid(), false);
 });
