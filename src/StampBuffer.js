@@ -18,11 +18,14 @@
  * | 20   | f32  | Y             |
  * | 24   | f32  | SCALE_X       | Scale in percent as in Drawable#_scale. Negative if flipped by the rotation style
  * | 28   | f32  | SCALE_Y       |
- * | 32   | i32  | EFFECTS       | Bitmask of ShaderManager.EFFECT_INFO. Only effects of BATCHED_EFFECTS are possible
+ * | 32   | i32  | EFFECTS       | Bitmask of ShaderManager.EFFECT_INFO. Other bits are not possible
  * | 36   | f32  | COLOR         | Values for the shader, after the converters of ShaderManager.EFFECT_INFO.
  * | 40   | f32  | BRIGHTNESS    | Ignored if their bit in EFFECTS is not set, but see below.
  * | 44   | f32  | GHOST         |
- * | 48   |      |               | Unused, for the effects that change shapes
+ * | 48   | f32  | FISHEYE       |
+ * | 52   | f32  | WHIRL         |
+ * | 56   | f32  | PIXELATE      |
+ * | 60   | f32  | MOSAIC        |
  *
  * Order: stamps are drawn in the order of the buffer. A stamp is drawn after the pen lines before LINES_BEFORE and before
  * the other ones, so drawing lines doesn't need to know about stamps. Lines have the format of PenSkin#attribute_data.
@@ -54,12 +57,13 @@ const EFFECTS = 8;
 const COLOR = 9;
 const BRIGHTNESS = 10;
 const GHOST = 11;
+const FISHEYE = 12;
+const WHIRL = 13;
+const PIXELATE = 14;
+const MOSAIC = 15;
 
-const BATCHED_EFFECTS = (
-    ShaderManager.EFFECT_INFO.color.mask |
-    ShaderManager.EFFECT_INFO.brightness.mask |
-    ShaderManager.EFFECT_INFO.ghost.mask
-);
+/** Extensions can add more effects. Those can't be batched. */
+const BATCHED_EFFECTS = Object.values(ShaderManager.EFFECT_INFO).reduce((mask, effect) => mask | effect.mask, 0);
 
 class StampBuffer {
     /**
@@ -99,13 +103,18 @@ class StampBuffer {
         f32[word + COLOR] = uniforms.u_color;
         f32[word + BRIGHTNESS] = uniforms.u_brightness;
         f32[word + GHOST] = uniforms.u_ghost;
+        f32[word + FISHEYE] = uniforms.u_fisheye;
+        f32[word + WHIRL] = uniforms.u_whirl;
+        f32[word + PIXELATE] = uniforms.u_pixelate;
+        f32[word + MOSAIC] = uniforms.u_mosaic;
     }
 }
 
 StampBuffer.STAMP_BYTES = STAMP_BYTES;
 StampBuffer.BATCHED_EFFECTS = BATCHED_EFFECTS;
 StampBuffer.FIELDS = {
-    SKIN, LINES_BEFORE, DIRECTION, X, Y, SCALE_X, SCALE_Y, EFFECTS, COLOR, BRIGHTNESS, GHOST
+    SKIN, LINES_BEFORE, DIRECTION, X, Y, SCALE_X, SCALE_Y, EFFECTS, COLOR, BRIGHTNESS, GHOST, FISHEYE, WHIRL, PIXELATE,
+    MOSAIC
 };
 
 module.exports = StampBuffer;
