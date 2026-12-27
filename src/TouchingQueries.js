@@ -257,6 +257,14 @@ class Shape {
     }
 
     /**
+     * @returns {boolean} Whether prepare() has nothing to do except for the position. Otherwise it can make a larger
+     * silhouette. That has an effect on later questions, so it should only happen when the slow functions do it too.
+     */
+    isPrepared () {
+        return this.preparedVersion === this.drawable.shapeVersion && this.drawable.skin._silhouette._lazyData === null;
+    }
+
+    /**
      * Prepare for isTouching() and matchesMask(). Call updateMatrix() first.
      */
     prepare () {
@@ -788,26 +796,31 @@ class TouchingQueries {
             const scene = this._scene;
             scene.update(drawable);
             if (scene.isUnknown) return null;
-            shape.prepare();
 
             const maxPixels = renderer._getMaxPixelsForCPU();
             const own = this._ownBounds;
             const {width: ownWidth, height: ownHeight} = own;
             if (
                 (ownWidth + 1) * (ownHeight + 1) <= SMALL_AREA &&
-                ownWidth * ownHeight * (scene.drawables.length + 1) < maxPixels
+                ownWidth * ownHeight * (scene.drawables.length + 1) < maxPixels &&
+                shape.isPrepared()
             ) {
+                shape.prepare();
                 return this._look(shape, own, code, mask, isBackground, false);
             }
 
             this._findCandidates();
             const layers = this._hits.length + 1;
             if (layers === 1 && !isBackground) return false;
+            shape.prepare();
             // Everything behind the drawable is relevant when looking for the background's color.
             const bounds = isBackground ? own : this._hitBounds;
             // Finding all colors takes longer than looking for one, so only do that if there is another question
             // before anything changes.
-            if (!shape.wasAsked(renderer.changes) && bounds.width * bounds.height * layers < maxPixels) {
+            if (
+                ((bounds.width + 1) * (bounds.height + 1) <= SMALL_AREA || !shape.wasAsked(renderer.changes)) &&
+                bounds.width * bounds.height * layers < maxPixels
+            ) {
                 return this._look(shape, bounds, code, mask, isBackground, true);
             }
             answers = this._startAnswers(drawable, mask, isBackground, bounds);
