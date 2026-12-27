@@ -85,6 +85,8 @@ class TestRenderer extends RenderWebGL {
     }
 
     _isTouchingColorGpuStart (id, candidateIDs, bounds, color3b, mask3b) {
+        // The real GPU does not need this.
+        for (const i of [id, ...candidateIDs]) this._allDrawables[i].updateCPURenderAttributes();
         this._question = {id, candidateIDs, bounds: {...bounds}, mask3b};
         this.gpuQuestions++;
     }
