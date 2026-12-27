@@ -2145,6 +2145,21 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * @param {Drawable} drawable The drawable to stamp
+     * @returns {Rectangle|null} The part of the stage that it is on. null if it is outside.
+     * @private
+     */
+    _getStampBounds (drawable) {
+        const bounds = drawable.getFastBounds();
+        // Ideally we wouldn't need to check offscreenTouching at all here, but the camera extensions
+        // do too many crazy things to risk changing this control flow.
+        if (!this.offscreenTouching) {
+            bounds.clamp(this._xLeft, this._xRight, this._yBottom, this._yTop);
+        }
+        return (bounds.width === 0 || bounds.height === 0) ? null : bounds;
+    }
+
+    /**
      * Stamp a Drawable onto a pen layer.
      * @param {int} penSkinID - the unique ID of a Pen Skin.
      * @param {int} stampID - the unique ID of the Drawable to use as the stamp.
@@ -2161,18 +2176,26 @@ class RenderWebGL extends EventEmitter {
 
         const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
         if (skin.canBatchStamp(stampDrawable)) {
+            const quality = skin.renderQuality;
+            const scaleX = stampDrawable._scale[0] * quality;
+            const scaleY = stampDrawable._scale[1] * quality;
+            if (!stampDrawable.skin.hasTexture(scaleX, scaleY)) {
+                // Don't create textures for stamps that nobody will see. Sprites outside of the stage can be huge.
+                if (this._getStampBounds(stampDrawable) === null) {
+                    return;
+                }
+                // This can change the silhouette, which touching blocks use. Browsers can also decide to draw a
+                // <canvas> with or without the GPU depending on what happened before, which changes how smooth it is.
+                // So don't wait until the stamp is drawn.
+                stampDrawable.skin.getTexture([scaleX, scaleY]);
+            }
             skin.addStamp(stampDrawable);
             this._setPenDirty();
             return;
         }
 
-        const bounds = stampDrawable.getFastBounds();
-        // Ideally we wouldn't need to check offscreenTouching at all here, but the camera extensions
-        // do too many crazy things to risk changing this control flow.
-        if (!this.offscreenTouching) {
-            bounds.clamp(this._xLeft, this._xRight, this._yBottom, this._yTop);
-        }
-        if (bounds.width === 0 || bounds.height === 0) {
+        const bounds = this._getStampBounds(stampDrawable);
+        if (bounds === null) {
             return;
         }
 

@@ -164,28 +164,32 @@ class SVGSkin extends Skin {
     getTexture (scale) {
         // The texture only ever gets uniform scale. Take the larger of the two axes.
         const scaleMax = scale ? Math.max(Math.abs(scale[0]), Math.abs(scale[1])) : 100;
+        const mipLevel = this._getMIPLevel(scaleMax);
+
+        if (this._svgImageLoaded && !this._scaledMIPs[mipLevel]) {
+            // Can't use bitwise stuff here because we need to handle negative exponents
+            this._scaledMIPs[mipLevel] = this.createMIP(Math.pow(2, mipLevel - INDEX_OFFSET));
+        }
+
+        return this._scaledMIPs[mipLevel] || super.getTexture();
+    }
+
+    /**
+     * @param {number} scaleMax - The larger scale of both axes, in percent.
+     * @returns {number} Index in _scaledMIPs
+     */
+    _getMIPLevel (scaleMax) {
         const requestedScale = Math.min(scaleMax / 100, this._maxTextureScale);
 
         // Math.ceil(Math.log2(scale)) means we use the "1x" texture at (0.5, 1] scale,
         // the "2x" texture at (1, 2] scale, the "4x" texture at (2, 4] scale, etc.
         // This means that one texture pixel will always be between 0.5x and 1x the size of one rendered pixel,
         // but never bigger than one rendered pixel--this prevents blurriness from blowing up the texture too much.
-        const mipLevel = Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
-        // Can't use bitwise stuff here because we need to handle negative exponents
-        const mipScale = Math.pow(2, mipLevel - INDEX_OFFSET);
-
-        if (this._svgImageLoaded && !this._scaledMIPs[mipLevel]) {
-            this._scaledMIPs[mipLevel] = this.createMIP(mipScale);
-        }
-
-        return this._scaledMIPs[mipLevel] || super.getTexture();
+        return Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
     }
 
-    prepareStamp (scaleX, scaleY) {
-        // Creating a texture can change the silhouette, which touching blocks use. Browsers can also decide to draw our
-        // <canvas> with or without the GPU depending on what happened before, which changes how smooth it looks.
-        // So don't wait until the stamp is drawn.
-        this.getTexture([scaleX, scaleY]);
+    hasTexture (scaleX, scaleY) {
+        return !!this._scaledMIPs[this._getMIPLevel(Math.max(Math.abs(scaleX), Math.abs(scaleY)))];
     }
 
     /**

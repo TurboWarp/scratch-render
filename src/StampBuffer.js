@@ -34,8 +34,8 @@
  * - Everything that reads or changes the pen layer or a skin in the buffer has to draw the buffer first. That is what
  *   leaving the draw region of the pen lines does.
  * - Records don't check anything. Only add stamps that PenSkin#canBatchStamp would allow.
- * - Skins can create textures of other sizes while the buffer is read. In SVGSkin, that decides how precise its
- *   silhouette is, so call Skin#prepareStamp before something can touch the skin.
+ * - If Skin#hasTexture is false for the scale, use RenderWebGL#penStamp instead of writing a record. It creates the
+ *   texture right away. When that happens has an effect on the silhouette of SVGSkin, which touching blocks use.
  */
 
 const ShaderManager = require('./ShaderManager');

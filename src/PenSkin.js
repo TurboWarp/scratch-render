@@ -451,11 +451,7 @@ class PenSkin extends Skin {
             this._flushAll(false);
         }
 
-        const quality = this.renderQuality;
-        const scale = drawable._scale;
-        const skin = drawable.skin;
-        skin.prepareStamp(scale[0] * quality, scale[1] * quality);
-        skin._stampGeneration = this._renderer._stampGeneration;
+        drawable.skin._stampGeneration = this._renderer._stampGeneration;
 
         this._stamps.add(drawable, this.attribute_index);
     }

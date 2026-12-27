@@ -157,13 +157,12 @@ class Skin {
     }
 
     /**
-     * Called when a drawable with this skin is stamped, which can be long before the stamp is really drawn.
-     * If drawing at this scale has effects on anything else, they must happen here.
-     * @param {number} scaleX - The horizontal scale in percent, relative to the pen layer's pixels.
-     * @param {number} scaleY - The vertical scale in percent, relative to the pen layer's pixels.
+     * @param {number} scaleX - The horizontal scaling factor to be used.
+     * @param {number} scaleY - The vertical scaling factor to be used.
+     * @returns {boolean} true if {@link getTexture} would not have to create a texture for this scale.
      */
-    prepareStamp (scaleX, scaleY) {
-        // Nothing to do by default.
+    hasTexture (scaleX, scaleY) {
+        return true;
     }
 
     emitWasAltered () {
