@@ -60,6 +60,13 @@ class Skin {
          * @type {number}
          */
         this._stampGeneration = -1;
+
+        /**
+         * Convex hull of a drawable with this skin and without effects, see
+         * RenderWebGL#_getConvexHullPointsForDrawable
+         * @type {{points: Array<Array<number>>, silhouetteVersion: number, width: number, height: number}|null}
+         */
+        this.hull = null;
     }
 
     /**

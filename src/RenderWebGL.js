@@ -15,6 +15,7 @@ const SVGSkin = require('./SVGSkin');
 const SpriteBatcher = require('./SpriteBatcher');
 const StampBuffer = require('./StampBuffer');
 const TextBubbleSkin = require('./TextBubbleSkin');
+const TouchingQueries = require('./TouchingQueries');
 const EffectTransform = require('./EffectTransform');
 const CanvasMeasurementProvider = require('./util/canvas-measurement-provider');
 const log = require('./util/log');
@@ -317,8 +318,12 @@ class RenderWebGL extends EventEmitter {
 
         this.offscreenTouching = false;
 
-        /** @type {boolean|string} See {@link DIRTY_PEN} */
-        this.dirty = true;
+        /** Goes up when something visible changes. */
+        this.changes = 0;
+
+        this._dirty = true;
+
+        this._touchingQueries = new TouchingQueries(this);
 
         /**
          * A new number each time the size or rotation center of a skin might have changed. Text bubbles don't count.
@@ -817,6 +822,7 @@ class RenderWebGL extends EventEmitter {
             return;
         }
         skin.private = true;
+        this.changes++;
     }
 
     /**
@@ -865,6 +871,15 @@ class RenderWebGL extends EventEmitter {
                 this._layerGroups[laterGroupName].drawListOffset--;
             }
         }
+    }
+
+    /** @type {boolean|string} Not false if the next frame could be different. See {@link DIRTY_PEN} */
+    get dirty () {
+        return this._dirty;
+    }
+    set dirty (dirty) {
+        this._dirty = dirty;
+        if (dirty) this.changes++;
     }
 
     get _visibleDrawList () {
@@ -1027,6 +1042,7 @@ class RenderWebGL extends EventEmitter {
             const original = gl[name];
             gl[name] = (...args) => {
                 if (!this.isDrawing) {
+                    this.changes++;
                     const penSkin = this._allSkins[this._penSkinId];
                     if (penSkin) {
                         penSkin.onForeignDrawCall();
@@ -1094,6 +1110,9 @@ class RenderWebGL extends EventEmitter {
         if (!this.canUseSpriteBatcher && this.spriteBatcher !== null) {
             this.canUseSpriteBatcher = this.spriteBatcher.isReady();
         }
+
+        // In case an extension changed something without telling us
+        this.changes++;
 
         // Pen blocks could be waiting. This draws them, if they are different from the last time.
         this._doExitDrawRegion();
@@ -1290,6 +1309,22 @@ class RenderWebGL extends EventEmitter {
      * @returns {boolean} True iff the Drawable is touching the color.
      */
     isTouchingColor (drawableID, color3b, mask3b) {
+        if (!this._debugCanvas) {
+            const result = this._touchingQueries.isTouchingColor(drawableID, color3b, mask3b);
+            if (result !== null) return result;
+        }
+        return this._isTouchingColorSlow(drawableID, color3b, mask3b);
+    }
+
+    /**
+     * Same as isTouchingColor, but always looks at everything again.
+     * @param {int} drawableID The ID of the Drawable to check.
+     * @param {Array<int>} color3b Test if the Drawable is touching this color.
+     * @param {Array<int>} [mask3b] Optionally mask the check to this part of Drawable.
+     * @returns {boolean} True iff the Drawable is touching the color.
+     * @private
+     */
+    _isTouchingColorSlow (drawableID, color3b, mask3b) {
         const candidates = this._candidatesTouching(drawableID, this._visibleDrawList);
 
         let bounds;
@@ -1482,6 +1517,19 @@ class RenderWebGL extends EventEmitter {
      * @returns {boolean} True if the Drawable is touching one of candidateIDs.
      */
     isTouchingDrawables (drawableID, candidateIDs = this._drawList) {
+        const result = this._touchingQueries.isTouchingDrawables(drawableID, candidateIDs);
+        if (result !== null) return result;
+        return this._isTouchingDrawablesSlow(drawableID, candidateIDs);
+    }
+
+    /**
+     * Same as isTouchingDrawables, but works for drawables with any skin.
+     * @param {int} drawableID The ID of the Drawable to check.
+     * @param {Array<int>} candidateIDs The Drawable IDs to check
+     * @returns {boolean} True if the Drawable is touching one of candidateIDs.
+     * @private
+     */
+    _isTouchingDrawablesSlow (drawableID, candidateIDs) {
         // if we are invisible we don't touch anything.
         if (!this._allDrawables[drawableID]._visible) {
             return false;
@@ -2121,6 +2169,7 @@ class RenderWebGL extends EventEmitter {
      * @private
      */
     _setPenDirty () {
+        this.changes++;
         if (!this.dirty) {
             this.dirty = DIRTY_PEN;
         }
@@ -2513,6 +2562,19 @@ class RenderWebGL extends EventEmitter {
 
         drawable.updateCPURenderAttributes();
 
+        // Without effects these points are the same for all drawables with this skin, so only calculate them once.
+        const {skin} = drawable;
+        const isShared = (
+            (drawable.enabledEffects & TouchingQueries.SHAPE_EFFECTS) === 0 && TouchingQueries.isKnownSkin(skin)
+        );
+        const old = skin.hull;
+        if (
+            isShared && old !== null &&
+            old.silhouetteVersion === skin._silhouette.version && old.width === width && old.height === height
+        ) {
+            return old.points;
+        }
+
         /**
          * Return the determinant of two vectors, the vector from A to B and the vector from A to C.
          *
@@ -2627,7 +2689,11 @@ class RenderWebGL extends EventEmitter {
 
         // Simplify boundary points using hull.js.
         // TODO: Remove this; this algorithm already generates convex hulls.
-        return hull(hullPoints, Infinity);
+        const points = hull(hullPoints, Infinity);
+        if (isShared) {
+            skin.hull = {points, silhouetteVersion: skin._silhouette.version, width, height};
+        }
+        return points;
     }
 
     /**

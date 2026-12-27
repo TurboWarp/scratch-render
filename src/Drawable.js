@@ -133,6 +133,18 @@ class Drawable {
 
         this._highQuality = false;
 
+        /** Goes up when anything about this drawable changes, except for its visibility and layer. */
+        this.stateVersion = 0;
+
+        // For TouchingQueries
+        /** Value of stateVersion that touchingKind and touchingBounds are for */
+        this.touchingVersion = -1;
+        this.touchingKind = 0;
+        /** @type {Rectangle|null} */
+        this.touchingBounds = null;
+        /** Value of stateVersion when it last called updateCPURenderAttributes() */
+        this.preparedVersion = -1;
+
         /**
          * Maximum (inclusive) distance past the edges of the stage that fencing provably will not occur at.
          * Can be negative. Only valid if _skinScaleDirty is false.
@@ -171,6 +183,7 @@ class Drawable {
      * It will be recalculated next time it's needed.
      */
     setTransformDirty () {
+        this.stateVersion++;
         this._transformDirty = true;
         this._inverseTransformDirty = true;
         this._transformedHullDirty = true;
@@ -370,6 +383,7 @@ class Drawable {
      * @param {number} rawValue A new effect value.
      */
     updateEffect (effectName, rawValue) {
+        this.stateVersion++;
         this._setRendererDirty();
         const effectInfo = ShaderManager.EFFECT_INFO[effectName];
         if (rawValue) {
@@ -630,6 +644,7 @@ class Drawable {
      * Do this whenever the Drawable's shape has possibly changed.
      */
     setConvexHullDirty () {
+        this.stateVersion++;
         this._convexHullDirty = true;
     }
 
@@ -638,6 +653,9 @@ class Drawable {
      * @param {Array<Array<number>>} points Convex hull points, as [[x, y], ...]
      */
     setConvexHullPoints (points) {
+        // The bounds are better now, so touching blocks can have other results.
+        this.stateVersion++;
+        this._renderer.changes++;
         this._convexHullPoints = points;
         this._convexHullDirty = false;
 

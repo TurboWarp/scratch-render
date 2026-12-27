@@ -110,6 +110,12 @@ class Silhouette {
         this._lazyData = null;
 
         /**
+         * Different after each change
+         * @type {number}
+         */
+        this.version = 0;
+
+        /**
          * The data representing a skin's silhouette shape.
          * @type {Uint8ClampedArray}
          */
@@ -130,6 +136,7 @@ class Silhouette {
      * rendering can be queried from.
      */
     update (bitmapData, isPremultiplied = false) {
+        this.version = ++Silhouette.changes;
         let imageData;
         if (bitmapData instanceof ImageData) {
             // If handed ImageData directly, use it directly.
@@ -276,5 +283,11 @@ class Silhouette {
         return __SilhouetteUpdateCanvas;
     }
 }
+
+/**
+ * How many times any silhouette was updated
+ * @type {number}
+ */
+Silhouette.changes = 0;
 
 module.exports = Silhouette;
