@@ -476,8 +476,8 @@ test('stage with the same number of pixels in other rows', () => {
     image.data.fill(255);
     large.skin._silhouette.update(image);
     large.updateScale([100, 100]);
-    large.setPosition(0, 48);
+    large.setPosition(0, 36);
     lookEverywhere(45, 60);
-    small.setPosition(0, 48);
+    small.setPosition(0, 36);
     assert.equal(isTouching(), true);
 });
