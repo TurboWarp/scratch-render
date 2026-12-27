@@ -23,6 +23,7 @@ const log = require('./util/log');
 const __isTouchingDrawablesPoint = twgl.v3.create();
 const __candidatesBounds = new Rectangle();
 const __fenceBounds = new Rectangle();
+const __stampBounds = new Rectangle();
 const __touchingColor = new Uint8ClampedArray(4);
 const __blendColor = new Uint8ClampedArray(4);
 
@@ -1060,23 +1061,48 @@ class RenderWebGL extends EventEmitter {
      */
     _watchDrawCalls () {
         const gl = this._gl;
-        const watch = name => {
+        const watch = (name, before) => {
             const original = gl[name];
             gl[name] = (...args) => {
+                const penSkin = this._allSkins[this._penSkinId];
                 if (!this.isDrawing) {
-                    this._noteChange();
-                    const penSkin = this._allSkins[this._penSkinId];
-                    if (penSkin) {
-                        penSkin.onForeignDrawCall();
-                    }
+                    before(penSkin);
                 }
                 return original.apply(gl, args);
             };
         };
-        watch('drawArrays');
-        watch('drawElements');
-        watch('drawArraysInstanced');
-        watch('drawElementsInstanced');
+
+        for (const name of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) {
+            watch(name, penSkin => {
+                this._noteChange();
+                if (penSkin) {
+                    penSkin.onForeignUse();
+                    penSkin.forgetContent();
+                }
+            });
+        }
+
+        // These are also used by this renderer, but never on the pen layer without setting isDrawing, and never while
+        // anything is waiting.
+        for (const name of ['clear', 'clearBufferfv', 'clearBufferfi', 'clearBufferiv', 'clearBufferuiv',
+            'blitFramebuffer']) {
+            watch(name, penSkin => {
+                if (penSkin) {
+                    penSkin.onForeignUse();
+                    if (gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) === penSkin.framebufferInfo.framebuffer) {
+                        this._noteChange();
+                        penSkin.forgetContent();
+                    }
+                }
+            });
+        }
+        for (const name of ['readPixels', 'copyTexImage2D', 'copyTexSubImage2D', 'copyTexSubImage3D']) {
+            watch(name, penSkin => {
+                if (penSkin) {
+                    penSkin.onForeignUse();
+                }
+            });
+        }
     }
 
     /**
@@ -2323,6 +2349,49 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * Convert the bounds of a stamp to whole pixels of the pen layer.
+     * @param {Rectangle} bounds The bounds, which are changed
+     * @param {number} quality Pixels per Scratch unit
+     * @private
+     */
+    _snapStampBounds (bounds, quality) {
+        bounds.left *= quality;
+        bounds.right *= quality;
+        bounds.top *= quality;
+        bounds.bottom *= quality;
+        bounds.snapToInt();
+    }
+
+    /**
+     * If the convex hull of a drawable is known, its bounds go through the middle of the outermost pixels of the skin.
+     * Stamps only draw inside of these bounds. If the drawable is enlarged, that cuts off half of these pixels.
+     * @param {Drawable} drawable The drawable to stamp
+     * @param {Rectangle} bounds Result of _getStampBounds, which is changed
+     * @param {number} quality Pixels per Scratch unit
+     * @returns {Array<number>|null} left, bottom, right, top in pixels of the pen layer's framebuffer. null if the
+     * bounds don't cut off anything.
+     * @private
+     */
+    _getStampClip (drawable, bounds, quality) {
+        const all = drawable.getAABB(__stampBounds);
+        if (!this.offscreenTouching) {
+            all.clamp(this._xLeft, this._xRight, this._yBottom, this._yTop);
+        }
+        this._snapStampBounds(all, quality);
+        this._snapStampBounds(bounds, quality);
+        if (
+            bounds.left === all.left && bounds.right === all.right &&
+            bounds.top === all.top && bounds.bottom === all.bottom
+        ) {
+            return null;
+        }
+        // The same as the viewport in penStamp
+        const left = Math.floor(this._nativeSize[0] * 0.5 * quality) + bounds.left;
+        const bottom = Math.floor(this._nativeSize[1] * 0.5 * quality) - bounds.top;
+        return [left, bottom, left + bounds.width, bottom + bounds.height];
+    }
+
+    /**
      * Stamp a Drawable onto a pen layer.
      * @param {int} penSkinID - the unique ID of a Pen Skin.
      * @param {int} stampID - the unique ID of the Drawable to use as the stamp.
@@ -2352,7 +2421,15 @@ class RenderWebGL extends EventEmitter {
                 // So don't wait until the stamp is drawn.
                 stampDrawable.skin.getTexture([scaleX, scaleY]);
             }
-            skin.addStamp(stampDrawable);
+            let clip = null;
+            if (!stampDrawable.needsConvexHullPoints()) {
+                const tightBounds = this._getStampBounds(stampDrawable);
+                if (tightBounds === null) {
+                    return;
+                }
+                clip = this._getStampClip(stampDrawable, tightBounds, quality);
+            }
+            skin.addStamp(stampDrawable, clip);
             this._setPenDirty();
             return;
         }
@@ -2371,11 +2448,7 @@ class RenderWebGL extends EventEmitter {
         // TW: We upscale the "stage space" to "screen space" and then snap the coordinates so that tiled projects
         // don't have seems between sprites.
         const quality = skin.renderQuality;
-        bounds.left *= quality;
-        bounds.right *= quality;
-        bounds.top *= quality;
-        bounds.bottom *= quality;
-        bounds.snapToInt();
+        this._snapStampBounds(bounds, quality);
         gl.viewport(
             (this._nativeSize[0] * 0.5 * quality) + bounds.left,
             (this._nativeSize[1] * 0.5 * quality) - bounds.top,

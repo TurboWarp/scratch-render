@@ -8,6 +8,7 @@ flat in vec4 v_info;
 flat in vec4 v_look;
 flat in vec4 v_distortion;
 flat in vec2 v_skinSize;
+flat in highp vec4 v_clip;
 
 out vec4 fragColor;
 
@@ -115,6 +116,13 @@ void main()
 	#endif // ENABLE_lines
 
 	int effects = int(v_info.w);
+
+	#ifdef ENABLE_clip
+	if ((effects & 128) != 0) { // EFFECT_CLIP
+		if (any(lessThan(gl_FragCoord.xy, v_clip.xy)) || any(greaterThan(gl_FragCoord.xy, v_clip.zw))) discard;
+	}
+	#endif // ENABLE_clip
+
 	fragColor = readSkin(int(v_info.z), distort(effects, v_texCoord));
 
 	// Large sprites are often mostly empty. The rest would not change anything there, but still take time.

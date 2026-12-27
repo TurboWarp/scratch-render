@@ -29,9 +29,10 @@ const MAX_INSTANCES = 16384;
  * - a_distortion: fisheye, whirl, pixelate, mosaic
  * - a_skinSize: width and height of the skin
  * - a_part: the part of the skin that has to be drawn as left, top, right, bottom in texture coordinates
+ * - a_clip: nothing outside of this is drawn: left, bottom, right, top in pixels
  * Only instances that need them have valid values.
  */
-const DISTORTION_FLOATS = 10;
+const DISTORTION_FLOATS = 14;
 const DISTORTION_BYTES = DISTORTION_FLOATS * 4;
 
 /** Effects in a_info. The shader has the same numbers. */
@@ -43,6 +44,8 @@ const EFFECT_PIXELATE = 16;
 const EFFECT_MOSAIC = 32;
 /** Not an effect: only a_part of the skin has to be drawn. */
 const EFFECT_PART = 64;
+/** Not an effect: a_clip is used. */
+const EFFECT_CLIP = 128;
 
 /** If at least this many pixels are covered, it can be worth to find out which part of the skin is visible. */
 const LARGE_AREA = 20000;
@@ -55,8 +58,9 @@ const SMALL_PART = 0.8;
  */
 const FEATURE_LINES = 2;
 const FEATURE_MANY_SKINS = 64;
+const FEATURE_CLIP = EFFECT_CLIP;
 const FEATURE_EFFECTS = EFFECT_COLOR | EFFECT_FISHEYE | EFFECT_WHIRL | EFFECT_PIXELATE | EFFECT_MOSAIC;
-const ALL_FEATURES = FEATURE_LINES | FEATURE_MANY_SKINS | FEATURE_EFFECTS;
+const ALL_FEATURES = FEATURE_LINES | FEATURE_MANY_SKINS | FEATURE_CLIP | FEATURE_EFFECTS;
 
 /** Names in the shader */
 const FEATURE_NAMES = [
@@ -65,7 +69,8 @@ const FEATURE_NAMES = [
     [EFFECT_FISHEYE, 'fisheye'],
     [EFFECT_WHIRL, 'whirl'],
     [EFFECT_PIXELATE, 'pixelate'],
-    [EFFECT_MOSAIC, 'mosaic']
+    [EFFECT_MOSAIC, 'mosaic'],
+    [FEATURE_CLIP, 'clip']
 ];
 
 /** How often a set of features has to be used until it gets a shader of its own. */
@@ -138,6 +143,9 @@ class SpriteBatcher {
         /** Bitmask of FEATURE_* that the instances need. */
         this._features = 0;
 
+        /** Set this to false if the vertex attributes outside of this class must not change. */
+        this.canDrawLongLineRuns = true;
+
         /**
          * What has to be drawn, in order. For sprites: index of the first instance and number of instances.
          * For long runs of lines: start and end in the buffer of lines.
@@ -181,7 +189,7 @@ class SpriteBatcher {
             gl.vertexAttribDivisor(i, 1);
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, this._distortionBuffer);
-        for (let i = 4; i <= 6; i++) {
+        for (let i = 4; i <= 7; i++) {
             gl.vertexAttribDivisor(i, 1);
         }
         gl.bindVertexArray(null);
@@ -360,6 +368,14 @@ class SpriteBatcher {
                 instances[index + 7] += EFFECT_PART;
                 this._setPart(__part);
             }
+            if (f32[word + FIELDS.CLIP_LEFT] < f32[word + FIELDS.CLIP_RIGHT]) {
+                instances[index + 7] += EFFECT_CLIP;
+                this._features |= FEATURE_CLIP;
+                const clipIndex = this._useDistortions() + 10;
+                for (let j = 0; j < 4; j++) {
+                    this._distortions[clipIndex + j] = f32[word + FIELDS.CLIP_LEFT + j];
+                }
+            }
             if ((effects & SHAPE_MASK) !== 0) {
                 const bits = getDistortionBits(effects);
                 this._features |= bits;
@@ -491,7 +507,7 @@ class SpriteBatcher {
      * @param {function} flush See {@link addStamps}
      */
     addLines (lines, start, end, flush) {
-        if (end - start >= LONG_LINE_RUN) {
+        if (end - start >= LONG_LINE_RUN && this.canDrawLongLineRuns) {
             this._endSprites();
             this._addDraw(true, start, end);
             return;
@@ -648,8 +664,15 @@ class SpriteBatcher {
             }
         }
 
+        // The shader can read all units that are used by any of the draws, so all of them need a texture before the
+        // first draw. Otherwise there could be an old one, even the one that we are drawing to, which is an error.
+        // Units are taken in order, so the first texture of each unit is at the start of the list.
+        for (let i = 0; i < units; i++) {
+            this._bind(i);
+        }
+
         let ready = false;
-        let bind = 0;
+        let bind = units;
         for (let i = 0; i < this._drawCount; i++) {
             const {isLines, start, end, bindEnd} = this._draws[i];
             if (isLines) {
@@ -666,10 +689,7 @@ class SpriteBatcher {
                 ready = true;
             }
             for (; bind < bindEnd; bind++) {
-                const unit = this._bindUnits[bind];
-                gl.activeTexture(gl.TEXTURE0 + unit);
-                gl.bindTexture(gl.TEXTURE_2D, this._bindTextures[bind]);
-                gl.bindSampler(unit, this._bindNearest[bind] ? this._nearestSampler : this._linearSampler);
+                this._bind(bind);
             }
             if (this._hasDistortions) {
                 const distortionOffset = start * DISTORTION_BYTES;
@@ -677,6 +697,7 @@ class SpriteBatcher {
                 gl.vertexAttribPointer(4, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset);
                 gl.vertexAttribPointer(5, 2, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 16);
                 gl.vertexAttribPointer(6, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 24);
+                gl.vertexAttribPointer(7, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 40);
                 gl.bindBuffer(gl.ARRAY_BUFFER, this._instanceBuffer);
             }
             const offset = start * INSTANCE_BYTES;
@@ -695,6 +716,19 @@ class SpriteBatcher {
         }
         gl.activeTexture(gl.TEXTURE0);
         this.clear();
+    }
+
+    /**
+     * Put a texture into its unit.
+     * @param {number} bind Index in _bindUnits
+     * @private
+     */
+    _bind (bind) {
+        const gl = this._gl;
+        const unit = this._bindUnits[bind];
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, this._bindTextures[bind]);
+        gl.bindSampler(unit, this._bindNearest[bind] ? this._nearestSampler : this._linearSampler);
     }
 
     /**
@@ -720,7 +754,7 @@ class SpriteBatcher {
             info.units = units;
         }
         gl.bindVertexArray(this._vao);
-        for (let i = 4; i <= 6; i++) {
+        for (let i = 4; i <= 7; i++) {
             if (this._hasDistortions) {
                 gl.enableVertexAttribArray(i);
             } else {
@@ -860,5 +894,8 @@ class SpriteBatcher {
         });
     }
 }
+
+/** Number of texture units that can be changed. */
+SpriteBatcher.MAX_UNITS = MAX_UNITS;
 
 module.exports = SpriteBatcher;

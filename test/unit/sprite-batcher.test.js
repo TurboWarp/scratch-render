@@ -105,11 +105,57 @@ test('effects that change shapes', () => {
     add();
     batcher.addDrawable(drawable, {}, false, () => {});
     assert.deepEqual([0, 1, 2, 3].map(i => getInstance(i)[7]), [0, 8, 61, 61]);
-    const getDistortion = i => Array.from(batcher._distortions.subarray(i * 10, (i * 10) + 6));
+    const getDistortion = i => Array.from(batcher._distortions.subarray(i * 14, (i * 14) + 6));
     const pi = Math.fround(Math.PI);
     assert.deepEqual(getDistortion(1), [1, -pi, 0, 1, 10, 20]);
     assert.deepEqual(getDistortion(2), [1.5, -pi, 2, 4, 10, 20]);
     assert.deepEqual(getDistortion(3), getDistortion(2));
+});
+
+test('clip rectangles', () => {
+    const {stamps, createDrawable, add, getInstance, batcher} = setup();
+    const drawable = createDrawable([10, 10], [5, 5]);
+    stamps.add(drawable, 0, [225, 165, 255, 195]);
+    stamps.add(drawable, 0);
+    add();
+    assert.deepEqual([0, 1].map(i => getInstance(i)[7]), [128, 0]);
+    assert.deepEqual(Array.from(batcher._distortions.subarray(10, 14)), [225, 165, 255, 195]);
+});
+
+test('all texture units that the shader can read have a new texture before the first draw', () => {
+    const calls = [];
+    const gl = new Proxy({TEXTURE0: 0}, {
+        get: (target, name) => (name in target ? target[name] : (...args) => {
+            calls.push([name, ...args]);
+            return null;
+        })
+    });
+    const batcher = new SpriteBatcher(gl);
+    // Shaders can't be loaded here.
+    batcher._getProgram = () => ({units: 1, unitMap: new Int32Array(16)});
+
+    const {stamps, createDrawable} = setup();
+    const drawables = [createDrawable([10, 10], [5, 5], {name: 'A'}), createDrawable([10, 10], [5, 5], {name: 'B'})];
+    const skins = drawables.map(i => i.skin);
+    const lines = new Float32Array(2000 * LINE_FLOATS);
+    stamps.add(drawables[0], 0);
+    stamps.add(drawables[1], lines.length);
+    batcher.addStamps(stamps, lines, lines.length, skins, 480, 360, 1, () => {});
+    calls.length = 0;
+    batcher.draw([], [480, 360], () => calls.push(['drawLines']));
+
+    const names = calls.map(i => i[0]);
+    const firstDraw = names.indexOf('drawArraysInstanced');
+    const lineDraw = names.indexOf('drawLines');
+    assert.ok(firstDraw !== -1 && firstDraw < lineDraw && lineDraw < names.lastIndexOf('drawArraysInstanced'));
+    assert.deepEqual(Array.from(calls.find(i => i[0] === 'uniform1iv')[2]).slice(0, 3), [0, 1, 0]);
+    let unit = -1;
+    const textures = [];
+    for (const [name, a, b] of calls.slice(0, firstDraw)) {
+        if (name === 'activeTexture') unit = a;
+        if (name === 'bindTexture') textures[unit] = b.name;
+    }
+    assert.deepEqual(textures, ['A', 'B']);
 });
 
 test('skips stamps outside of the stage and with invalid positions', () => {
