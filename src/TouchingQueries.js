@@ -13,13 +13,16 @@ const TextBubbleSkin = require('./TextBubbleSkin');
  * @fileoverview
  * Quick versions of the slow functions in RenderWebGL for touching blocks. The answers are always the same, but these
  * remember things from one question to the next:
- * - The bounds of drawables that didn't change
+ * - The shape of a drawable while it moves around
+ * - The bounds of all other drawables
  * - The colors of the pixels behind a drawable, for when it moves around in front of something that stays the same
- * - All colors that a drawable is touching, for scripts that ask for many of them at the same place
+ * - All colors that a large drawable is touching, for scripts that ask for many of them at the same place
  *
  * To know whether something changed there are:
  * - RenderWebGL#changes, which goes up when something visible changes
+ * - Drawable#ownChanges, which is how many of these were about that drawable
  * - Drawable#stateVersion, which goes up when anything about that drawable changes
+ * - Drawable#shapeVersion, which is the same without its position
  * - Silhouette#version and Silhouette.changes, because drawing something in a larger size makes a better silhouette
  *
  * Skins from extensions could do anything, so these are left to the slow functions.
@@ -31,8 +34,8 @@ const COLORS = 1 << 14;
 /** How many questions to remember all colors for */
 const MAX_ANSWERS = 8;
 
-/** How many backgrounds to remember */
-const MAX_BACKDROPS = 4;
+/** Don't remember all colors for questions about at most this many pixels, because looking again is quick. */
+const SMALL_AREA = 256;
 
 /**
  * Skins that only change their silhouette in ways we know about.
@@ -61,66 +64,247 @@ const MASKED_EFFECTS = ~ShaderManager.EFFECT_INFO.ghost.mask;
 /** See getLocalPosition() in Drawable */
 const FLOATING_POINT_ERROR_ALLOWANCE = 1e-6;
 
+/** If a drawable is larger than this, pixels outside of its bounds could have a color because of rounding. */
+const MAX_EXACT_SIZE = 1e5;
+
+// Special values in Scene#codes. Others are color codes + 1.
+const UNKNOWN = 0;
+/** The color depends on which drawables are candidates. */
+const AMBIGUOUS = 0xffff;
+
 const __point = twgl.v3.create();
 const __color = new Uint8ClampedArray(4);
-const __rectangle = new Rectangle();
 
 /**
  * Two colors have the same code if colorMatches() in RenderWebGL is true for them.
  * @param {ArrayLike<number>} color
  * @returns {number} 0 to COLORS - 1
  */
-const colorCode = color => ((color[0] & 0b11111000) << 6) | ((color[1] & 0b11111000) << 1) | ((color[2] & 0b11110000) >> 4);
+const colorCode = color => (
+    ((color[0] & 0b11111000) << 6) | ((color[1] & 0b11111000) << 1) | ((color[2] & 0b11110000) >> 4)
+);
 
 /**
- * Everything that Drawable#isTouching looks at, without having to go through many objects for each pixel.
+ * Does the same calculations as Drawable, but remembers everything that stays the same while a drawable moves. Matrices
+ * of drawables are full of zeros and ones, and these leave out all operations with them that do nothing.
+ *
+ * The rounding to 32 bits is there because Drawable uses Float32Arrays.
  */
 class Shape {
-    constructor () {
-        this.drawable = null;
-        /** The other properties can be used instead of Drawable#isTouching. */
+    /**
+     * @param {Drawable} drawable
+     */
+    constructor (drawable) {
+        this.drawable = drawable;
+        /** Value of drawable.shapeVersion that the matrix is for */
+        this.version = -1;
+        /** Value of drawable.shapeVersion that hasTexture is for */
+        this.textureVersion = -1;
+        /** Value of drawable.shapeVersion that the silhouette is for */
+        this.preparedVersion = -1;
+
+        this.hasTexture = false;
+        /** If this is false, only the drawable itself can do the calculations. */
+        this.isUsual = false;
+        /** Same for isTouching() */
         this.isSimple = false;
-        this.isNearest = false;
+
+        // Upper left of the model matrix
+        this.m0 = 0.5;
+        this.m1 = 0.5;
+        this.m4 = 0.5;
+        this.m5 = 0.5;
+        // Rest of the model matrix, without the position
+        this.offsetX = 0.5;
+        this.offsetY = 0.5;
+        // Bounds when it is at 0, 0
+        this.minX = 0.5;
+        this.maxX = 0.5;
+        this.minY = 0.5;
+        this.maxY = 0.5;
+        this.hasHull = false;
+        // Half the size of the bounds without using the convex hull
+        this.halfWidth = 0.5;
+        this.halfHeight = 0.5;
+        // Inverse matrix
+        this.scale = 0.5;
+        this.i0 = 0.5;
+        this.i1 = 0.5;
+        this.i4 = 0.5;
+        this.i5 = 0.5;
+        this.i12 = 0.5;
+        this.i13 = 0.5;
+
+        // Silhouette
+        this.silhouetteVersion = -1;
         this.data = new Uint8ClampedArray(0);
         this.width = 0;
         this.height = 0;
-        this.m0 = 0.5;
-        this.m1 = 0.5;
-        this.m3 = 0.5;
-        this.m4 = 0.5;
-        this.m5 = 0.5;
-        this.m7 = 0.5;
-        this.m12 = 0.5;
-        this.m13 = 0.5;
-        this.m15 = 0.5;
+        this.isNearest = false;
+        /** The colors of the silhouette are what sampleColor4b() returns, apart from multiplying with alpha. */
+        this.hasPlainColors = false;
+
+        // See wasAsked()
+        this.askedVersion = -1;
+        this.askedChanges = -1;
     }
 
     /**
-     * @param {Drawable} drawable updateCPURenderAttributes() was called for it.
+     * @param {number} changes RenderWebGL#changes
+     * @returns {boolean} Whether nothing changed since the last call.
      */
-    load (drawable) {
-        const silhouette = drawable.skin._silhouette;
-        this.drawable = drawable;
-        this.isNearest = drawable.isTouching === drawable._isTouchingNearest;
-        this.isSimple = (drawable.enabledEffects & SHAPE_EFFECTS) === 0 && silhouette._colorData !== null;
-        if (!this.isSimple) return;
-        this.data = silhouette._colorData;
-        this.width = silhouette._width;
-        this.height = silhouette._height;
-        const m = drawable._inverseMatrix;
-        this.m0 = m[0];
-        this.m1 = m[1];
-        this.m3 = m[3];
-        this.m4 = m[4];
-        this.m5 = m[5];
-        this.m7 = m[7];
-        this.m12 = m[12];
-        this.m13 = m[13];
-        this.m15 = m[15];
+    wasAsked (changes) {
+        const {stateVersion} = this.drawable;
+        if (this.askedVersion === stateVersion && this.askedChanges === changes) return true;
+        this.askedVersion = stateVersion;
+        this.askedChanges = changes;
+        return false;
     }
 
     /**
-     * Same as Drawable#isTouching. The rounding to 32 bits is there because that uses a Float32Array.
+     * Update what the bounds need.
+     */
+    updateMatrix () {
+        const {drawable} = this;
+        if (this.version === drawable.shapeVersion) return;
+        this.version = drawable.shapeVersion;
+        if (drawable._transformDirty) drawable._calculateTransform();
+
+        const matrix = drawable._uniforms.u_modelMatrix;
+        const m0 = matrix[0];
+        const m1 = matrix[1];
+        const m4 = matrix[4];
+        const m5 = matrix[5];
+        this.m0 = m0;
+        this.m1 = m1;
+        this.m4 = m4;
+        this.m5 = m5;
+        const rotation = drawable._rotationMatrix;
+        const adjusted = drawable._rotationAdjusted;
+        this.offsetX = (rotation[0] * adjusted[0]) + (rotation[4] * adjusted[1]);
+        this.offsetY = (rotation[1] * adjusted[0]) + (rotation[5] * adjusted[1]);
+
+        // See Rectangle#initFromModelMatrix
+        this.halfWidth = Math.abs(0.5 * m0) + Math.abs(0.5 * m4);
+        this.halfHeight = Math.abs(0.5 * m1) + Math.abs(0.5 * m5);
+        this.hasHull = !drawable.needsConvexHullPoints();
+        if (this.hasHull) {
+            // See Drawable#_getTransformedHullPoints
+            const size = drawable.skin.size;
+            const halfXPixel = 1 / size[0] / 2;
+            const halfYPixel = 1 / size[1] / 2;
+            this.minX = Infinity;
+            this.maxX = -Infinity;
+            this.minY = Infinity;
+            this.maxY = -Infinity;
+            for (const point of drawable._convexHullPoints) {
+                const pointX = Math.fround(0.5 + (-point[0] / size[0]) - halfXPixel);
+                const pointY = Math.fround((point[1] / size[1]) - 0.5 + halfYPixel);
+                const x = (pointX * m0) + (pointY * m4);
+                const y = (pointX * m1) + (pointY * m5);
+                this.minX = Math.min(this.minX, x);
+                this.maxX = Math.max(this.maxX, x);
+                this.minY = Math.min(this.minY, y);
+                this.maxY = Math.max(this.maxY, y);
+            }
+        } else {
+            this.minX = -this.halfWidth;
+            this.maxX = this.halfWidth;
+            this.minY = -this.halfHeight;
+            this.maxY = this.halfHeight;
+        }
+
+        const scale = 1 / ((m0 * m5) - (m4 * m1));
+        this.scale = scale;
+        this.i0 = Math.fround(scale * m5);
+        this.i1 = Math.fround(scale * -m1);
+        this.i4 = Math.fround(scale * -m4);
+        this.i5 = Math.fround(scale * m0);
+        // Multiplying with 0 makes NaN if one of them is infinite or NaN.
+        this.isUsual = (
+            (this.halfWidth + this.halfHeight) * 0 === 0 &&
+            (this.minX + this.maxX + this.minY + this.maxY + this.offsetX + this.offsetY) * 0 === 0 &&
+            (this.i0 + this.i1 + this.i4 + this.i5 + scale) * 0 === 0 &&
+            scale !== 0
+        );
+    }
+
+    /**
+     * Same as Drawable#getFastBounds. Call updateMatrix() first.
+     * @param {Rectangle} result
+     */
+    getBounds (result) {
+        const position = this.drawable._position;
+        const x = position[0];
+        const y = position[1];
+        if (!this.isUsual || (x + y) * 0 !== 0) {
+            this.drawable.getFastBounds(result);
+            return;
+        }
+        const m12 = Math.fround(this.offsetX + x);
+        const m13 = Math.fround(this.offsetY + y);
+        if (this.hasHull) {
+            result.left = Math.fround(this.minX + m12);
+            result.right = Math.fround(this.maxX + m12);
+            result.bottom = Math.fround(this.minY + m13);
+            result.top = Math.fround(this.maxY + m13);
+        } else {
+            result.left = this.minX + m12;
+            result.right = this.maxX + m12;
+            result.bottom = this.minY + m13;
+            result.top = this.maxY + m13;
+        }
+    }
+
+    /**
+     * Prepare for isTouching() and matchesMask(). Call updateMatrix() first.
+     */
+    prepare () {
+        const {drawable} = this;
+        const {skin} = drawable;
+        const silhouette = skin._silhouette;
+        const isKnown = isKnownSkin(skin);
+        if (this.preparedVersion !== this.version || silhouette._lazyData !== null || !isKnown) {
+            drawable.updateCPURenderAttributes();
+            this.preparedVersion = this.version;
+            this.silhouetteVersion = -1;
+        }
+        if (this.silhouetteVersion !== silhouette.version) {
+            this.silhouetteVersion = silhouette.version;
+            this.isNearest = drawable.isTouching === drawable._isTouchingNearest;
+            this.isSimple = (
+                this.isUsual && isKnown && silhouette._colorData !== null &&
+                (drawable.enabledEffects & SHAPE_EFFECTS) === 0
+            );
+            this.hasPlainColors = (
+                this.isSimple && (drawable.enabledEffects & MASKED_EFFECTS) === 0 && !(skin instanceof PenSkin)
+            );
+            if (this.isSimple) {
+                this.data = silhouette._colorData;
+                this.width = silhouette._width;
+                this.height = silhouette._height;
+            }
+        }
+
+        const position = drawable._position;
+        const x = position[0];
+        const y = position[1];
+        if (this.isSimple && (x + y) * 0 === 0) {
+            const m12 = Math.fround(this.offsetX + x);
+            const m13 = Math.fround(this.offsetY + y);
+            this.i12 = Math.fround(this.scale * ((this.m4 * m13) - (m12 * this.m5)));
+            this.i13 = Math.fround(this.scale * ((m12 * this.m1) - (this.m0 * m13)));
+        } else {
+            this.isSimple = false;
+            this.hasPlainColors = false;
+            // Try again the next time
+            this.silhouetteVersion = -1;
+            drawable.updateMatrix();
+        }
+    }
+
+    /**
+     * Same as Drawable#isTouching. Call prepare() first.
      * @param {number} x
      * @param {number} y
      * @returns {boolean}
@@ -131,15 +315,16 @@ class Shape {
             __point[1] = y;
             return Boolean(this.drawable.isTouching(__point));
         }
-        const {width, height, data} = this;
-        const d = (x * this.m3) + (y * this.m7) + this.m15;
-        let localX = Math.fround(0.5 - (((x * this.m0) + (y * this.m4) + this.m12) / d));
-        let localY = Math.fround((((x * this.m1) + (y * this.m5) + this.m13) / d) + 0.5);
+        // See getLocalPosition() in Drawable
+        let localX = Math.fround(0.5 - ((x * this.i0) + (y * this.i4) + this.i12));
+        let localY = Math.fround(((x * this.i1) + (y * this.i5) + this.i13) + 0.5);
         if (Math.abs(localX) < FLOATING_POINT_ERROR_ALLOWANCE) localX = 0;
         if (Math.abs(localY) < FLOATING_POINT_ERROR_ALLOWANCE) localY = 0;
+
+        // See Silhouette
+        const {width, height, data} = this;
         const column = Math.floor(localX * (width - 1));
         const row = Math.floor(localY * (height - 1));
-        // Also true for NaN
         if (!(column >= -1 && row >= -1 && column < width && row < height)) return false;
         const start = (((row * width) + column) * 4) + 3;
         const hasColumn = column >= 0;
@@ -152,96 +337,354 @@ class Shape {
         const next = start + (width * 4);
         return (hasColumn && data[next] > 0) || (hasNextColumn && data[next + 4] > 0);
     }
+
+    /**
+     * Whether the color of a pixel is close enough to the mask, see maskMatches() in RenderWebGL. Call prepare() first.
+     * @param {number} x
+     * @param {number} y
+     * @param {number} mask 0xRRGGBB
+     * @returns {boolean}
+     */
+    matchesMask (x, y, mask) {
+        if (this.hasPlainColors) {
+            let localX = Math.fround(0.5 - ((x * this.i0) + (y * this.i4) + this.i12));
+            let localY = Math.fround(((x * this.i1) + (y * this.i5) + this.i13) + 0.5);
+            if (Math.abs(localX) < FLOATING_POINT_ERROR_ALLOWANCE) localX = 0;
+            if (Math.abs(localY) < FLOATING_POINT_ERROR_ALLOWANCE) localY = 0;
+            if (!(localX >= 0 && localY >= 0 && localX <= 1 && localY <= 1)) return false;
+            // See getColor4b() in Silhouette
+            const {data, width} = this;
+            const column = Math.floor(localX * (width - 1));
+            const row = Math.floor(localY * (this.height - 1));
+            const start = ((row * width) + column) * 4;
+            const alpha = data[start + 3] / 255;
+            __color[0] = data[start] * alpha;
+            __color[1] = data[start + 1] * alpha;
+            __color[2] = data[start + 2] * alpha;
+            __color[3] = data[start + 3];
+        } else {
+            this.drawable.updateMatrix();
+            __point[0] = x;
+            __point[1] = y;
+            Drawable.sampleColor4b(__point, this.drawable, __color, MASKED_EFFECTS);
+        }
+        return (
+            __color[3] > 0 &&
+            (((__color[0] << 16) | (__color[1] << 8) | __color[2]) & 0xfcfcfc) === (mask & 0xfcfcfc)
+        );
+    }
 }
 
 /**
- * The color codes of the pixels of some drawables on top of each other.
+ * @param {Drawable} drawable
+ * @returns {Shape}
  */
-class Backdrop {
-    constructor () {
-        /** @type {Drawable[]} Top first */
+const getShape = drawable => {
+    if (drawable.touchingShape === null) drawable.touchingShape = new Shape(drawable);
+    return drawable.touchingShape;
+};
+
+/**
+ * Same as updateCPURenderAttributes(), but quick if nothing changed.
+ * @param {Drawable} drawable Its skin is known.
+ */
+const prepareCandidate = drawable => {
+    const {skin} = drawable;
+    if (
+        drawable.preparedVersion !== drawable.stateVersion ||
+        skin._silhouette._lazyData !== null ||
+        skin instanceof PenSkin
+    ) {
+        drawable.updateCPURenderAttributes();
+        drawable.preparedVersion = drawable.stateVersion;
+    }
+};
+
+/**
+ * Update the properties of a drawable for when others touch it.
+ * @param {Drawable} candidate
+ */
+const updateCandidate = candidate => {
+    const {skin} = candidate;
+    if (!skin || skin instanceof TextBubbleSkin) {
+        candidate.touchingKind = KIND_IGNORED;
+    } else if (isKnownSkin(skin)) {
+        candidate.touchingKind = KIND_KNOWN;
+        // This can make a larger silhouette. The slow functions also do that for all visible drawables.
+        if (!(skin instanceof PenSkin)) skin.getTexture(candidate._scale);
+        const shape = getShape(candidate);
+        shape.updateMatrix();
+        if (candidate.touchingBounds === null) candidate.touchingBounds = new Rectangle();
+        shape.getBounds(candidate.touchingBounds);
+        candidate.touchingBounds.snapToInt();
+    } else {
+        candidate.touchingKind = KIND_UNKNOWN;
+    }
+    candidate.touchingVersion = candidate.stateVersion;
+};
+
+/**
+ * All visible drawables, and the colors of the pixels where they are on top of each other.
+ */
+class Scene {
+    /**
+     * @param {RenderWebGL} renderer
+     */
+    constructor (renderer) {
+        this._renderer = renderer;
+
+        /** @type {Drawable|null} The one that asks, if it is visible. Its color doesn't matter. */
+        this.excluded = null;
+        // If one of these is different now, this is outdated
+        this._changes = -1;
+        this._silhouetteChanges = -1;
+        this._allowPrivateSkinAccess = true;
+
+        /** There is a skin that we don't know. */
+        this.isUnknown = false;
+
+        /** @type {Drawable[]} Top first, including the excluded one */
         this.drawables = [];
+        /** @type {Array<{drawable: Drawable}>} The same ones like RenderWebGL#sampleColor4b wants them */
+        this.layers = [];
         /** @type {number[]} */
-        this.stateVersions = [];
+        this._stateVersions = [];
         /** @type {number[]} */
-        this.silhouetteVersions = [];
-        this.background = [-1, -1, -1, -1];
+        this._silhouetteVersions = [];
+        /** Four numbers for each of them: left, right, bottom, top */
+        this.bounds = new Float64Array(64);
+        /** Same, but nothing is visible outside of these. The others come from the convex hull, which isn't exact. */
+        this._outerBounds = new Float64Array(64);
+        /** Argument of sampleColor4b() */
+        this._layersThere = [];
+
+        // The stage
+        this._background = [-1, -1, -1, -1];
         this.left = 0;
         this.bottom = 0;
         this.width = 0;
         this.height = 0;
-        /** Color codes + 1 for each pixel, 0 if not known yet. */
+        /** For each pixel of the stage */
         this.codes = new Uint16Array(0);
         // Rows that can have something other than 0
-        this.firstRow = Infinity;
-        this.lastRow = -1;
-        this.lastUse = 0;
+        this._firstRow = Infinity;
+        this._lastRow = -1;
     }
 
     /**
-     * @param {RenderWebGL} renderer
-     * @param {Drawable[]} drawables
-     * @returns {boolean} true if the colors of these drawables are here
+     * Call this before using anything else.
+     * @param {Drawable} drawable The one that asks
      */
-    isFor (renderer, drawables) {
-        if (this.drawables.length !== drawables.length) return false;
-        for (let i = 0; i < drawables.length; i++) {
-            const drawable = drawables[i];
-            if (
-                this.drawables[i] !== drawable ||
-                this.stateVersions[i] !== drawable.stateVersion ||
-                this.silhouetteVersions[i] !== drawable.skin._silhouette.version
-            ) return false;
+    update (drawable) {
+        const renderer = this._renderer;
+        const excluded = drawable._visible ? drawable : null;
+        const ownChanges = excluded === null ? 0 : drawable.ownChanges;
+        if (
+            this._changes === renderer.changes - ownChanges &&
+            this.excluded === excluded &&
+            this._silhouetteChanges === Silhouette.changes &&
+            this._allowPrivateSkinAccess === renderer.allowPrivateSkinAccess
+        ) return;
+
+        this._allowPrivateSkinAccess = renderer.allowPrivateSkinAccess;
+        this.isUnknown = false;
+        this._updateStage();
+
+        const oldExcluded = this.excluded;
+        this.excluded = excluded;
+        const {drawables} = this;
+        const oldCount = drawables.length;
+        const list = renderer._drawList;
+        let count = 0;
+        let isSame = true;
+        for (let i = list.length - 1; i >= 0; i--) {
+            const candidate = renderer._allDrawables[list[i]];
+            if (!candidate._visible) continue;
+            if (candidate !== excluded) {
+                if (candidate.touchingVersion !== candidate.stateVersion) updateCandidate(candidate);
+                const kind = candidate.touchingKind;
+                if (kind === KIND_IGNORED) continue;
+                if (kind === KIND_UNKNOWN) {
+                    // Also start again the next time
+                    this.isUnknown = true;
+                    break;
+                }
+                if (!this._allowPrivateSkinAccess && candidate.skin.private) continue;
+                // Draws waiting lines, and gets the pixels if they are different now.
+                if (candidate.skin instanceof PenSkin) prepareCandidate(candidate);
+            }
+
+            const isOld = count < oldCount && drawables[count] === candidate;
+            if (!isOld) {
+                isSame = false;
+                drawables[count] = candidate;
+                this.layers[count] = {drawable: candidate};
+            }
+            if (candidate === excluded) {
+                // It could have been in the colors before.
+                if (isSame && oldExcluded !== excluded) this._forget(count);
+                this._stateVersions[count] = -1;
+            } else {
+                const {stateVersion} = candidate;
+                const silhouetteVersion = candidate.skin._silhouette.version;
+                if (
+                    !isOld || this._stateVersions[count] !== stateVersion ||
+                    this._silhouetteVersions[count] !== silhouetteVersion
+                ) {
+                    if (isSame && this._stateVersions[count] !== -1) this._forget(count);
+                    this._stateVersions[count] = stateVersion;
+                    this._silhouetteVersions[count] = silhouetteVersion;
+                    this._setBounds(count, candidate);
+                    if (isSame) this._forget(count);
+                }
+            }
+            count++;
         }
+        drawables.length = count;
+        this.layers.length = count;
+        if (!isSame || count !== oldCount || this.isUnknown) this._forgetAll();
+
+        // Drawing lines counted as a change
+        this._changes = renderer.changes - ownChanges;
+        this._silhouetteChanges = Silhouette.changes;
+    }
+
+    /**
+     * Forget everything if the background is different now.
+     */
+    _updateStage () {
+        const renderer = this._renderer;
         const color = renderer._backgroundColor4f;
-        for (let i = 0; i < 4; i++) if (this.background[i] !== color[i]) return false;
-        return (
-            this.left === Math.floor(renderer._xLeft) &&
-            this.bottom === Math.floor(renderer._yBottom) &&
-            this.width === Math.ceil(renderer._xRight) - this.left + 1 &&
-            this.height === Math.ceil(renderer._yTop) - this.bottom + 1
-        );
-    }
-
-    /**
-     * Forget everything and start with other drawables.
-     * @param {RenderWebGL} renderer
-     * @param {Drawable[]} drawables
-     */
-    start (renderer, drawables) {
-        this.drawables.length = drawables.length;
-        this.stateVersions.length = drawables.length;
-        this.silhouetteVersions.length = drawables.length;
-        for (let i = 0; i < drawables.length; i++) {
-            this.drawables[i] = drawables[i];
-            this.stateVersions[i] = drawables[i].stateVersion;
-            this.silhouetteVersions[i] = drawables[i].skin._silhouette.version;
-        }
-        for (let i = 0; i < 4; i++) this.background[i] = renderer._backgroundColor4f[i];
-        this.left = Math.floor(renderer._xLeft);
-        this.bottom = Math.floor(renderer._yBottom);
-        const width = Math.ceil(renderer._xRight) - this.left + 1;
-        const height = Math.ceil(renderer._yTop) - this.bottom + 1;
-        if (this.width !== width || this.height !== height) {
+        const left = Math.floor(renderer._xLeft);
+        const bottom = Math.floor(renderer._yBottom);
+        const width = Math.ceil(renderer._xRight) - left + 1;
+        const height = Math.ceil(renderer._yTop) - bottom + 1;
+        let isSame = this.left === left && this.bottom === bottom && this.width === width && this.height === height;
+        if (!isSame) {
+            this.left = left;
+            this.bottom = bottom;
             this.width = width;
             this.height = height;
             this.codes = new Uint16Array(width * height);
-        } else if (this.firstRow <= this.lastRow) {
-            this.codes.fill(0, this.firstRow * width, (this.lastRow + 1) * width);
         }
-        this.firstRow = Infinity;
-        this.lastRow = -1;
+        for (let i = 0; i < 4; i++) {
+            if (this._background[i] !== color[i]) {
+                this._background[i] = color[i];
+                isSame = false;
+            }
+        }
+        if (!isSame) this._forgetAll();
     }
 
     /**
-     * @param {Rectangle} bounds
-     * @returns {boolean}
+     * @param {number} index
+     * @param {Drawable} drawable updateCandidate() was called for it.
      */
-    contains (bounds) {
-        return (
-            bounds.left >= this.left && bounds.right < this.left + this.width &&
-            bounds.bottom >= this.bottom && bounds.top < this.bottom + this.height
-        );
+    _setBounds (index, drawable) {
+        if (this.bounds.length <= index * 4) {
+            const {bounds, _outerBounds: outer} = this;
+            this.bounds = new Float64Array(bounds.length * 2);
+            this.bounds.set(bounds);
+            this._outerBounds = new Float64Array(outer.length * 2);
+            this._outerBounds.set(outer);
+        }
+        const {bounds, _outerBounds: outer} = this;
+        const {left, right, bottom, top} = drawable.touchingBounds;
+        bounds[index * 4] = left;
+        bounds[(index * 4) + 1] = right;
+        bounds[(index * 4) + 2] = bottom;
+        bounds[(index * 4) + 3] = top;
+
+        const shape = getShape(drawable);
+        const x = Math.fround(shape.offsetX + drawable._position[0]);
+        const y = Math.fround(shape.offsetY + drawable._position[1]);
+        if (
+            !shape.isUsual || !(shape.halfWidth + shape.halfHeight + Math.abs(x) + Math.abs(y) < MAX_EXACT_SIZE)
+        ) {
+            outer[index * 4] = -Infinity;
+            outer[(index * 4) + 1] = Infinity;
+            outer[(index * 4) + 2] = -Infinity;
+            outer[(index * 4) + 3] = Infinity;
+        } else {
+            outer[index * 4] = Math.min(left, Math.floor(x - shape.halfWidth));
+            outer[(index * 4) + 1] = Math.max(right, Math.ceil(x + shape.halfWidth));
+            outer[(index * 4) + 2] = Math.min(bottom, Math.floor(y - shape.halfHeight));
+            outer[(index * 4) + 3] = Math.max(top, Math.ceil(y + shape.halfHeight));
+        }
+    }
+
+    /**
+     * Forget the colors where a drawable is.
+     * @param {number} index
+     */
+    _forget (index) {
+        const {_outerBounds: outer, width} = this;
+        const left = Math.max(0, outer[index * 4] - this.left);
+        const right = Math.min(width - 1, outer[(index * 4) + 1] - this.left);
+        const first = Math.max(this._firstRow, outer[(index * 4) + 2] - this.bottom);
+        const last = Math.min(this._lastRow, outer[(index * 4) + 3] - this.bottom);
+        if (left > right || first > last) return;
+        if (left === 0 && right === width - 1) {
+            this.codes.fill(UNKNOWN, first * width, (last + 1) * width);
+            return;
+        }
+        for (let row = first; row <= last; row++) {
+            this.codes.fill(UNKNOWN, (row * width) + left, (row * width) + right + 1);
+        }
+    }
+
+    _forgetAll () {
+        if (this._firstRow <= this._lastRow) {
+            this.codes.fill(UNKNOWN, this._firstRow * this.width, (this._lastRow + 1) * this.width);
+        }
+        this._firstRow = Infinity;
+        this._lastRow = -1;
+    }
+
+    /**
+     * Prepare for using this.codes.
+     * @param {Rectangle} bounds
+     * @returns {boolean} false if some of these pixels have no place there
+     */
+    use (bounds) {
+        const {left, right, bottom, top} = bounds;
+        if (
+            left < this.left || right >= this.left + this.width ||
+            bottom < this.bottom || top >= this.bottom + this.height
+        ) return false;
+        if (bottom - this.bottom < this._firstRow) this._firstRow = bottom - this.bottom;
+        if (top - this.bottom > this._lastRow) this._lastRow = top - this.bottom;
+        return true;
+    }
+
+    /**
+     * @param {number} x
+     * @param {number} y
+     * @returns {number} Code of the color there + 1, or AMBIGUOUS
+     */
+    sample (x, y) {
+        const {drawables, bounds, _outerBounds: outer, _layersThere: layers} = this;
+        __point[0] = x;
+        __point[1] = y;
+        let count = 0;
+        for (let i = 0; i < drawables.length; i++) {
+            const start = i * 4;
+            const drawable = drawables[i];
+            if (drawable === this.excluded) continue;
+            if (x < outer[start] || x > outer[start + 1] || y < outer[start + 2] || y > outer[start + 3]) continue;
+            prepareCandidate(drawable);
+            if (
+                x >= bounds[start] && x <= bounds[start + 1] && y >= bounds[start + 2] && y <= bounds[start + 3]
+            ) {
+                layers[count++] = this.layers[i];
+            } else {
+                // The slow functions only see this if the asking drawable intersects with the bounds.
+                const color = Drawable.sampleColor4b(__point, drawable, __color);
+                if (color[0] !== 0 || color[1] !== 0 || color[2] !== 0 || color[3] !== 0) return AMBIGUOUS;
+            }
+        }
+        layers.length = count;
+        return colorCode(this._renderer.sampleColor4b(__point, layers, __color)) + 1;
     }
 }
 
@@ -273,12 +716,7 @@ class Answers {
         // Where to look for more colors
         this.isComplete = false;
         this.bounds = new Rectangle();
-        /** @type {Drawable[]} Top first */
-        this.candidates = [];
-        /**
-         * The same ones like RenderWebGL#sampleColor4b wants them
-         * @type {Array<{drawable: Drawable}>}
-         */
+        /** @type {Array<{drawable: Drawable}>} Top first */
         this.layers = [];
         this.x = 0;
         this.y = 0;
@@ -306,17 +744,18 @@ class TouchingQueries {
         this._renderer = renderer;
         /** @type {Answers[]} */
         this._answers = [];
-        /** @type {Backdrop[]} */
-        this._backdrops = [];
         this._uses = 0;
 
-        this._shape = new Shape();
+        this._scene = new Scene(renderer);
+
+        // Results of _findCandidates()
+        /** @type {Array<{drawable: Drawable}>} */
+        this._hits = [];
+        this._hitBounds = new Rectangle();
+
+        this._ownBounds = new Rectangle();
         /** @type {Shape[]} */
         this._otherShapes = [];
-        /** @type {Drawable[]} */
-        this._candidates = [];
-        this._ownBounds = new Rectangle();
-        this._bounds = new Rectangle();
 
         this._pixels = new Uint8Array(0);
         this._pixels32 = new Uint32Array(0);
@@ -342,14 +781,151 @@ class TouchingQueries {
         const code = colorCode(color3b);
         const isBackground = code === colorCode(renderer._backgroundColor3b);
 
-        let answers = this._findAnswers(drawable, mask, isBackground);
+        let answers = this._answers.length === 0 ? null : this._findAnswers(drawable, mask, isBackground);
         if (answers === null) {
-            answers = this._ask(drawable, mask, isBackground);
-            if (answers === null) return null;
+            const shape = this._getOwnShape(drawable);
+            if (shape === null) return false;
+            const scene = this._scene;
+            scene.update(drawable);
+            if (scene.isUnknown) return null;
+            shape.prepare();
+
+            const maxPixels = renderer._getMaxPixelsForCPU();
+            const own = this._ownBounds;
+            const {width: ownWidth, height: ownHeight} = own;
+            if (
+                (ownWidth + 1) * (ownHeight + 1) <= SMALL_AREA &&
+                ownWidth * ownHeight * (scene.drawables.length + 1) < maxPixels
+            ) {
+                return this._look(shape, own, code, mask, isBackground, false);
+            }
+
+            this._findCandidates();
+            const layers = this._hits.length + 1;
+            if (layers === 1 && !isBackground) return false;
+            // Everything behind the drawable is relevant when looking for the background's color.
+            const bounds = isBackground ? own : this._hitBounds;
+            // Finding all colors takes longer than looking for one, so only do that if there is another question
+            // before anything changes.
+            if (!shape.wasAsked(renderer.changes) && bounds.width * bounds.height * layers < maxPixels) {
+                return this._look(shape, bounds, code, mask, isBackground, true);
+            }
+            answers = this._startAnswers(drawable, mask, isBackground, bounds);
         }
         if (answers.colors[code] === answers.generation) return true;
         if (answers.isComplete) return false;
         return this._continue(answers, code, mask3b);
+    }
+
+    /**
+     * Get the shape of the drawable that the question is about, and its bounds as this._ownBounds. Same as
+     * RenderWebGL#_touchingBounds
+     * @param {Drawable} drawable
+     * @returns {Shape|null} null if it isn't touching anything
+     */
+    _getOwnShape (drawable) {
+        const renderer = this._renderer;
+        const shape = getShape(drawable);
+        if (shape.textureVersion !== drawable.shapeVersion) {
+            shape.textureVersion = drawable.shapeVersion;
+            shape.hasTexture = Boolean(drawable.skin && drawable.skin.getTexture([100, 100]));
+        }
+        if (!shape.hasTexture) return null;
+        shape.updateMatrix();
+        const bounds = this._ownBounds;
+        shape.getBounds(bounds);
+        if (!renderer.offscreenTouching) {
+            bounds.clamp(renderer._xLeft, renderer._xRight, renderer._yBottom, renderer._yTop);
+        }
+        bounds.snapToInt();
+        return bounds.width === 0 || bounds.height === 0 ? null : shape;
+    }
+
+    /**
+     * Find out which drawables intersect with this._ownBounds, and the bounds around all of these intersections.
+     */
+    _findCandidates () {
+        const scene = this._scene;
+        const {left, right, bottom, top} = this._ownBounds;
+        const {drawables, bounds} = scene;
+        const hits = this._hits;
+        let count = 0;
+        let newLeft = Infinity;
+        let newRight = -Infinity;
+        let newBottom = Infinity;
+        let newTop = -Infinity;
+        for (let i = 0; i < drawables.length; i++) {
+            if (drawables[i] === scene.excluded) continue;
+            const otherLeft = bounds[i * 4];
+            const otherRight = bounds[(i * 4) + 1];
+            const otherBottom = bounds[(i * 4) + 2];
+            const otherTop = bounds[(i * 4) + 3];
+            if (left <= otherRight && otherLeft <= right && top >= otherBottom && otherTop >= bottom) {
+                hits[count++] = scene.layers[i];
+                newLeft = Math.min(newLeft, Math.max(left, otherLeft));
+                newRight = Math.max(newRight, Math.min(right, otherRight));
+                newBottom = Math.min(newBottom, Math.max(bottom, otherBottom));
+                newTop = Math.max(newTop, Math.min(top, otherTop));
+            }
+        }
+        hits.length = count;
+        this._hitBounds.initFromBounds(newLeft, newRight, newBottom, newTop);
+    }
+
+    /**
+     * @param {Array<{drawable: Drawable}>} layers
+     * @param {number} x
+     * @param {number} y
+     * @returns {number} Code of the color of exactly these drawables there + 1
+     */
+    _sample (layers, x, y) {
+        for (let i = 0; i < layers.length; i++) prepareCandidate(layers[i].drawable);
+        __point[0] = x;
+        __point[1] = y;
+        return colorCode(this._renderer.sampleColor4b(__point, layers, __color)) + 1;
+    }
+
+    /**
+     * Look for a color without remembering which others are there.
+     * @param {Shape} shape
+     * @param {Rectangle} bounds
+     * @param {number} code
+     * @param {number} mask
+     * @param {boolean} isBackground
+     * @param {boolean} hasCandidates Whether _findCandidates() was called. If not, bounds can be too large. That's fine
+     * because pixels where no candidate is have the color of the background.
+     * @returns {boolean} Whether the shape touches this color
+     */
+    _look (shape, bounds, code, mask, isBackground, hasCandidates) {
+        const {left, right, bottom, top} = bounds;
+        const scene = this._scene;
+        const canRemember = scene.use(bounds);
+        const {codes, width} = scene;
+        const wanted = code + 1;
+        for (let y = bottom; y <= top; y++) {
+            const start = ((y - scene.bottom) * width) - scene.left;
+            for (let x = left; x <= right; x++) {
+                // If the color is known, checking it is quicker than checking the shape.
+                let found = canRemember ? codes[start + x] : UNKNOWN;
+                if (found !== wanted && found !== UNKNOWN && found !== AMBIGUOUS) continue;
+                if (mask === -1 ? !shape.isTouching(x, y) : !shape.matchesMask(x, y, mask)) continue;
+                if (found === UNKNOWN) {
+                    found = scene.sample(x, y);
+                    if (canRemember) codes[start + x] = found;
+                }
+                if (found === AMBIGUOUS) {
+                    if (!hasCandidates) {
+                        this._findCandidates();
+                        hasCandidates = true;
+                    }
+                    const area = isBackground ? this._ownBounds : this._hitBounds;
+                    if (x < area.left || x > area.right || y < area.bottom || y > area.top) continue;
+                    found = this._sample(this._hits, x, y);
+                }
+                if (found === wanted) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -382,25 +958,14 @@ class TouchingQueries {
     }
 
     /**
-     * Prepare finding the colors that a drawable is touching.
+     * Prepare finding all the colors that a drawable is touching. Call _findCandidates() first.
      * @param {Drawable} drawable
      * @param {number} mask
      * @param {boolean} isBackground
-     * @returns {Answers|null} null if there is a skin that we don't know
+     * @param {Rectangle} area
+     * @returns {Answers}
      */
-    _ask (drawable, mask, isBackground) {
-        const renderer = this._renderer;
-        const ownBounds = this._getOwnBounds(drawable);
-        const candidates = this._candidates;
-        candidates.length = 0;
-        if (ownBounds !== null) {
-            const list = renderer._drawList;
-            // Top first
-            for (let i = list.length - 1; i >= 0; i--) {
-                if (!this._addCandidate(drawable, renderer._allDrawables[list[i]])) return null;
-            }
-        }
-
+    _startAnswers (drawable, mask, isBackground, area) {
         let answers;
         if (this._answers.length < MAX_ANSWERS) {
             answers = new Answers();
@@ -414,28 +979,12 @@ class TouchingQueries {
         answers.drawable = drawable;
         answers.mask = mask;
         answers.isBackground = isBackground;
-
-        answers.candidates.length = candidates.length;
-        answers.layers.length = candidates.length;
-        for (let i = 0; i < candidates.length; i++) {
-            answers.candidates[i] = candidates[i];
-            answers.layers[i] = {drawable: candidates[i]};
-        }
-
-        if (ownBounds === null || (candidates.length === 0 && !isBackground)) {
-            answers.isComplete = true;
-        } else {
-            const {bounds} = answers;
-            if (isBackground) {
-                bounds.initFromBounds(ownBounds.left, ownBounds.right, ownBounds.bottom, ownBounds.top);
-            } else {
-                this._getCandidatesBounds(ownBounds, bounds);
-            }
-            this._prepare(drawable);
-            answers.x = bounds.left;
-            answers.y = bounds.bottom;
-            answers.gpuY = bounds.bottom + this._getRowsForCPU(bounds, candidates.length + 1);
-        }
+        answers.layers = this._hits.slice();
+        const {bounds} = answers;
+        bounds.initFromBounds(area.left, area.right, area.bottom, area.top);
+        answers.x = bounds.left;
+        answers.y = bounds.bottom;
+        answers.gpuY = bounds.bottom + this._getRowsForCPU(bounds, answers.layers.length + 1);
         this._noteState(answers);
         return answers;
     }
@@ -469,138 +1018,6 @@ class TouchingQueries {
     }
 
     /**
-     * Same as RenderWebGL#_touchingBounds
-     * @param {Drawable} drawable
-     * @returns {Rectangle|null}
-     */
-    _getOwnBounds (drawable) {
-        const renderer = this._renderer;
-        const {skin} = drawable;
-        if (!skin || !skin.getTexture([100, 100])) return null;
-        const bounds = drawable.getFastBounds(this._ownBounds);
-        if (!renderer.offscreenTouching) {
-            bounds.clamp(renderer._xLeft, renderer._xRight, renderer._yBottom, renderer._yTop);
-        }
-        bounds.snapToInt();
-        if (bounds.width === 0 || bounds.height === 0) return null;
-        return bounds;
-    }
-
-    /**
-     * Add something to this._candidates if it touches this._ownBounds.
-     * @param {Drawable} drawable What the question is about
-     * @param {Drawable} candidate
-     * @returns {boolean} false if we don't know its skin
-     */
-    _addCandidate (drawable, candidate) {
-        if (!candidate._visible || candidate === drawable) return true;
-        if (candidate.touchingVersion !== candidate.stateVersion) this._updateCandidate(candidate);
-        const kind = candidate.touchingKind;
-        if (kind === KIND_IGNORED) return true;
-        if (kind === KIND_UNKNOWN) return false;
-        const bounds = this._ownBounds;
-        const other = candidate.touchingBounds;
-        if (
-            bounds.left <= other.right && other.left <= bounds.right &&
-            bounds.top >= other.bottom && other.top >= bounds.bottom &&
-            (this._renderer.allowPrivateSkinAccess || !candidate.skin.private)
-        ) {
-            this._prepare(candidate);
-            this._candidates.push(candidate);
-        }
-        return true;
-    }
-
-    /**
-     * Update what _addCandidate() uses.
-     * @param {Drawable} candidate
-     */
-    _updateCandidate (candidate) {
-        const {skin} = candidate;
-        if (!skin || skin instanceof TextBubbleSkin) {
-            candidate.touchingKind = KIND_IGNORED;
-        } else if (!isKnownSkin(skin)) {
-            candidate.touchingKind = KIND_UNKNOWN;
-        } else {
-            candidate.updateMatrix();
-            candidate.touchingKind = KIND_KNOWN;
-            // This can make a larger silhouette. The slow functions also do that for all visible drawables.
-            if (!(skin instanceof PenSkin)) skin.getTexture(candidate._scale);
-            if (candidate.touchingBounds === null) candidate.touchingBounds = new Rectangle();
-            candidate.getFastBounds(candidate.touchingBounds).snapToInt();
-        }
-        candidate.touchingVersion = candidate.stateVersion;
-    }
-
-    /**
-     * Same as updateCPURenderAttributes(), but quick if nothing changed.
-     * @param {Drawable} drawable
-     */
-    _prepare (drawable) {
-        const {skin} = drawable;
-        if (
-            drawable.preparedVersion !== drawable.stateVersion ||
-            skin._silhouette._lazyData !== null ||
-            !isKnownSkin(skin) ||
-            skin instanceof PenSkin
-        ) {
-            drawable.updateCPURenderAttributes();
-            drawable.preparedVersion = drawable.stateVersion;
-        }
-    }
-
-    /**
-     * Same as RenderWebGL#_candidatesBounds
-     * @param {Rectangle} ownBounds
-     * @param {Rectangle} result
-     */
-    _getCandidatesBounds (ownBounds, result) {
-        result.initFromBounds(Infinity, -Infinity, Infinity, -Infinity);
-        for (let i = 0; i < this._candidates.length; i++) {
-            const {left, right, bottom, top} = this._candidates[i].touchingBounds;
-            result.left = Math.min(result.left, Math.max(left, ownBounds.left));
-            result.right = Math.max(result.right, Math.min(right, ownBounds.right));
-            result.bottom = Math.min(result.bottom, Math.max(bottom, ownBounds.bottom));
-            result.top = Math.max(result.top, Math.min(top, ownBounds.top));
-        }
-    }
-
-    /**
-     * @param {Drawable[]} drawables
-     * @returns {Backdrop}
-     */
-    _getBackdrop (drawables) {
-        const renderer = this._renderer;
-        let oldest = null;
-        for (const backdrop of this._backdrops) {
-            if (backdrop.isFor(renderer, drawables)) {
-                backdrop.lastUse = ++this._uses;
-                return backdrop;
-            }
-            if (oldest === null || backdrop.lastUse < oldest.lastUse) oldest = backdrop;
-        }
-        if (this._backdrops.length < MAX_BACKDROPS) {
-            oldest = new Backdrop();
-            this._backdrops.push(oldest);
-        }
-        oldest.start(renderer, drawables);
-        oldest.lastUse = ++this._uses;
-        return oldest;
-    }
-
-    /**
-     * @param {Array<{drawable: Drawable}>} layers
-     * @param {number} x
-     * @param {number} y
-     * @returns {number} Code of the color there
-     */
-    _sample (layers, x, y) {
-        __point[0] = x;
-        __point[1] = y;
-        return colorCode(this._renderer.sampleColor4b(__point, layers, __color));
-    }
-
-    /**
      * Look for more colors until there is this one.
      * @param {Answers} answers
      * @param {number} code
@@ -608,36 +1025,29 @@ class TouchingQueries {
      * @returns {boolean} Whether there is one
      */
     _continue (answers, code, mask3b) {
-        const {bounds, candidates, layers, colors, generation, drawable} = answers;
+        const {bounds, layers, colors, generation, drawable, mask} = answers;
         const {left, right, top} = bounds;
         const lastRow = Math.min(top, answers.gpuY - 1);
         if (answers.y <= lastRow) {
-            const shape = this._shape;
-            shape.load(drawable);
-            const backdrop = this._getBackdrop(candidates);
-            const canRemember = backdrop.contains(bounds);
-            const {codes, width} = backdrop;
-            const hasMask = answers.mask !== -1;
+            const shape = getShape(drawable);
+            shape.updateMatrix();
+            shape.prepare();
+            const scene = this._scene;
+            scene.update(drawable);
+            const canRemember = scene.use(bounds);
+            const {codes, width} = scene;
             let {x} = answers;
             for (let {y} = answers; y <= lastRow; y++) {
-                const row = y - backdrop.bottom;
-                const start = (row * width) - backdrop.left;
-                if (canRemember) {
-                    if (row < backdrop.firstRow) backdrop.firstRow = row;
-                    if (row > backdrop.lastRow) backdrop.lastRow = row;
-                }
+                const start = ((y - scene.bottom) * width) - scene.left;
                 for (; x <= right; x++) {
-                    if (hasMask ? !this._matchesMask(drawable, x, y, answers.mask) : !shape.isTouching(x, y)) continue;
-                    let found;
-                    if (canRemember) {
-                        found = codes[start + x] - 1;
-                        if (found === -1) {
-                            found = this._sample(layers, x, y);
-                            codes[start + x] = found + 1;
-                        }
-                    } else {
-                        found = this._sample(layers, x, y);
+                    if (mask === -1 ? !shape.isTouching(x, y) : !shape.matchesMask(x, y, mask)) continue;
+                    let found = canRemember ? codes[start + x] : UNKNOWN;
+                    if (found === UNKNOWN) {
+                        found = scene.sample(x, y);
+                        if (canRemember) codes[start + x] = found;
                     }
+                    if (found === AMBIGUOUS) found = this._sample(layers, x, y);
+                    found--;
                     colors[found] = generation;
                     if (found === code) {
                         answers.x = x + 1;
@@ -657,33 +1067,19 @@ class TouchingQueries {
     }
 
     /**
-     * @param {Drawable} drawable
-     * @param {number} x
-     * @param {number} y
-     * @param {number} mask
-     * @returns {boolean} See maskMatches() in RenderWebGL
-     */
-    _matchesMask (drawable, x, y, mask) {
-        __point[0] = x;
-        __point[1] = y;
-        const color = Drawable.sampleColor4b(__point, drawable, __color, MASKED_EFFECTS);
-        return color[3] > 0 && (((color[0] << 16) | (color[1] << 8) | color[2]) & 0xfcfcfc) === (mask & 0xfcfcfc);
-    }
-
-    /**
      * Find all colors in the rows that are too much work for the CPU.
      * @param {Answers} answers
      * @param {Array<number>} [mask3b]
      */
     _readFromGPU (answers, mask3b) {
         const renderer = this._renderer;
-        const {bounds, candidates, colors, generation} = answers;
+        const {bounds, colors, generation} = answers;
         const {width} = bounds;
         const height = bounds.height - (answers.gpuY - bounds.bottom);
         const count = width * height;
         if (count === 0) return;
 
-        const ids = candidates.map(i => i.id).reverse();
+        const ids = answers.layers.map(i => i.drawable.id).reverse();
         renderer._isTouchingColorGpuStart(answers.drawable.id, ids, bounds, null, mask3b);
         const gl = renderer.gl;
         if (this._pixels32.length < count) {
@@ -711,28 +1107,39 @@ class TouchingQueries {
      */
     isTouchingDrawables (drawableID, candidateIDs) {
         const renderer = this._renderer;
-        const drawable = renderer._allDrawables[drawableID];
+        const all = renderer._allDrawables;
+        const drawable = all[drawableID];
         if (!drawable._visible) return false;
-        const ownBounds = this._getOwnBounds(drawable);
-        if (ownBounds === null) return false;
-        const candidates = this._candidates;
-        candidates.length = 0;
-        for (let i = candidateIDs.length - 1; i >= 0; i--) {
-            if (!this._addCandidate(drawable, renderer._allDrawables[candidateIDs[i]])) return null;
-        }
-        const count = candidates.length;
-        if (count === 0) return false;
-        const bounds = this._bounds;
-        this._getCandidatesBounds(ownBounds, bounds);
-        this._prepare(drawable);
+        const shape = this._getOwnShape(drawable);
+        if (shape === null) return false;
 
-        const shape = this._shape;
-        shape.load(drawable);
         const others = this._otherShapes;
-        while (others.length < count) others.push(new Shape());
-        for (let i = 0; i < count; i++) others[i].load(candidates[i]);
+        const own = this._ownBounds;
+        let count = 0;
+        let left = Infinity;
+        let right = -Infinity;
+        let bottom = Infinity;
+        let top = -Infinity;
+        for (let i = candidateIDs.length - 1; i >= 0; i--) {
+            const candidate = all[candidateIDs[i]];
+            if (!candidate._visible || candidate === drawable) continue;
+            if (candidate.touchingVersion !== candidate.stateVersion) updateCandidate(candidate);
+            const kind = candidate.touchingKind;
+            if (kind === KIND_IGNORED) continue;
+            if (kind === KIND_UNKNOWN) return null;
+            const bounds = candidate.touchingBounds;
+            if (own.intersects(bounds) && (renderer.allowPrivateSkinAccess || !candidate.skin.private)) {
+                left = Math.min(left, Math.max(own.left, bounds.left));
+                right = Math.max(right, Math.min(own.right, bounds.right));
+                bottom = Math.min(bottom, Math.max(own.bottom, bounds.bottom));
+                top = Math.max(top, Math.min(own.top, bounds.top));
+                others[count++] = getShape(candidate);
+            }
+        }
+        if (count === 0) return false;
+        for (let i = 0; i < count; i++) others[i].prepare();
+        shape.prepare();
 
-        const {left, right, bottom, top} = bounds;
         for (let y = bottom; y <= top; y++) {
             for (let x = left; x <= right; x++) {
                 if (!shape.isTouching(x, y)) continue;

@@ -136,6 +136,12 @@ class Drawable {
         /** Goes up when anything about this drawable changes, except for its visibility and layer. */
         this.stateVersion = 0;
 
+        /** Same, but doesn't go up when it moves */
+        this.shapeVersion = 0;
+
+        /** How many of RenderWebGL#changes were about this drawable */
+        this.ownChanges = 0;
+
         // For TouchingQueries
         /** Value of stateVersion that touchingKind and touchingBounds are for */
         this.touchingVersion = -1;
@@ -144,6 +150,7 @@ class Drawable {
         this.touchingBounds = null;
         /** Value of stateVersion when it last called updateCPURenderAttributes() */
         this.preparedVersion = -1;
+        this.touchingShape = null;
 
         /**
          * Maximum (inclusive) distance past the edges of the stage that fencing provably will not occur at.
@@ -184,6 +191,7 @@ class Drawable {
      */
     setTransformDirty () {
         this.stateVersion++;
+        this.shapeVersion++;
         this._transformDirty = true;
         this._inverseTransformDirty = true;
         this._transformedHullDirty = true;
@@ -196,6 +204,7 @@ class Drawable {
     _setRendererDirty () {
         if (this._visible) {
             this._renderer.dirty = true;
+            this.ownChanges++;
         }
     }
 
@@ -271,7 +280,11 @@ class Drawable {
                 position[1] = Math.round(y);
             }
             this._setRendererDirty();
-            this.setTransformDirty();
+            // Like setTransformDirty(), but it still has the same shape.
+            this.stateVersion++;
+            this._transformDirty = true;
+            this._inverseTransformDirty = true;
+            this._transformedHullDirty = true;
         }
     }
 
@@ -373,6 +386,7 @@ class Drawable {
         if (this._visible !== visible) {
             this._visible = visible;
             this._renderer.dirty = true;
+            this.ownChanges++;
             this.setConvexHullDirty();
         }
     }
@@ -384,6 +398,7 @@ class Drawable {
      */
     updateEffect (effectName, rawValue) {
         this.stateVersion++;
+        this.shapeVersion++;
         this._setRendererDirty();
         const effectInfo = ShaderManager.EFFECT_INFO[effectName];
         if (rawValue) {
@@ -645,6 +660,7 @@ class Drawable {
      */
     setConvexHullDirty () {
         this.stateVersion++;
+        this.shapeVersion++;
         this._convexHullDirty = true;
     }
 
@@ -655,7 +671,9 @@ class Drawable {
     setConvexHullPoints (points) {
         // The bounds are better now, so touching blocks can have other results.
         this.stateVersion++;
+        this.shapeVersion++;
         this._renderer.changes++;
+        this.ownChanges++;
         this._convexHullPoints = points;
         this._convexHullDirty = false;
 
