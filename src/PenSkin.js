@@ -1,7 +1,9 @@
 const twgl = require('twgl.js');
 
 const RenderConstants = require('./RenderConstants');
+const BitmapSkin = require('./BitmapSkin');
 const Skin = require('./Skin');
+const SVGSkin = require('./SVGSkin');
 
 const ShaderManager = require('./ShaderManager');
 const StampBuffer = require('./StampBuffer');
@@ -328,8 +330,8 @@ class PenSkin extends Skin {
         return (
             (drawable.enabledEffects & ~StampBuffer.BATCHED_EFFECTS) === 0 &&
             this._renderer.canBatchDrawable(drawable) &&
-            skin instanceof Skin &&
-            !(skin instanceof PenSkin) &&
+            // Other skins might change without telling the renderer before that.
+            (skin.getTexture === originalSVGTexture || skin.getTexture === originalBitmapTexture) &&
             this._flushLines === originalFlushLines &&
             this._lineOnBufferDrawRegionId.exit === this._originalLineRegionExit
         );
@@ -722,6 +724,9 @@ class PenSkin extends Skin {
     }
 }
 
+// Extensions can replace these. See canBatchStamp().
 const originalFlushLines = PenSkin.prototype._flushLines;
+const originalSVGTexture = SVGSkin.prototype.getTexture;
+const originalBitmapTexture = BitmapSkin.prototype.getTexture;
 
 module.exports = PenSkin;

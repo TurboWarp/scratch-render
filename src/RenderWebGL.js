@@ -13,6 +13,7 @@ const RenderConstants = require('./RenderConstants');
 const ShaderManager = require('./ShaderManager');
 const SVGSkin = require('./SVGSkin');
 const SpriteBatcher = require('./SpriteBatcher');
+const StampBuffer = require('./StampBuffer');
 const TextBubbleSkin = require('./TextBubbleSkin');
 const EffectTransform = require('./EffectTransform');
 const CanvasMeasurementProvider = require('./util/canvas-measurement-provider');
@@ -978,7 +979,6 @@ class RenderWebGL extends EventEmitter {
      * @returns {boolean} true if SpriteBatcher can be used.
      */
     canBatchDrawable (drawable) {
-        const skin = drawable.skin;
         return (
             this._canUseSpriteBatcher &&
             this._drawThese === originals.drawThese &&
@@ -987,11 +987,7 @@ class RenderWebGL extends EventEmitter {
             drawable.getUniforms === originals.getDrawableUniforms &&
             drawable._calculateTransform === originals.calculateTransform &&
             drawable._updateSkinScale === originals.updateSkinScale &&
-            skin.getUniforms === originals.getSkinUniforms &&
-            (
-                skin.getTexture === originals.getSVGTexture ||
-                skin.getTexture === originals.getBitmapTexture
-            )
+            drawable.skin.getUniforms === originals.getSkinUniforms
         );
     }
 
@@ -1032,11 +1028,16 @@ class RenderWebGL extends EventEmitter {
         gl.clear(gl.COLOR_BUFFER_BIT);
 
         const snapshotRequested = this._snapshotCallbacks.length > 0;
-        this._drawThese(this._drawList, ShaderManager.DRAW_MODE.default, this._projection, {
+        const options = {
             framebufferWidth: gl.canvas.width,
             framebufferHeight: gl.canvas.height,
             skipPrivateSkins: snapshotRequested
-        });
+        };
+        if (this._canUseSpriteBatcher && this._drawThese === originals.drawThese) {
+            this._drawFrameInBatches(options);
+        } else {
+            this._drawThese(this._drawList, ShaderManager.DRAW_MODE.default, this._projection, options);
+        }
         if (snapshotRequested) {
             const snapshot = gl.canvas.toDataURL();
             this._snapshotCallbacks.forEach(cb => cb(snapshot));
@@ -1045,6 +1046,49 @@ class RenderWebGL extends EventEmitter {
             // that were skipped this frame will become visible again shortly.
             this.dirty = true;
         }
+    }
+
+    /**
+     * Does the same as _drawThese(), but draws as many drawables as possible with the same WebGL calls.
+     * @param {object} options The options for _drawThese()
+     * @private
+     */
+    _drawFrameInBatches (options) {
+        const batcher = this.spriteBatcher;
+        const flush = () => batcher.draw(this._projection);
+        const {framebufferWidth, framebufferHeight, skipPrivateSkins} = options;
+        const nativeWidth = this._nativeSize[0];
+        const nativeHeight = this._nativeSize[1];
+        const scaleDiffers = framebufferWidth !== nativeWidth && framebufferHeight !== nativeHeight;
+
+        for (let i = 0; i < this._drawList.length; i++) {
+            const drawableID = this._drawList[i];
+            const drawable = this._allDrawables[drawableID];
+            const skin = drawable.skin;
+            if (!drawable.getVisible() || !skin || (skipPrivateSkins && skin.private)) {
+                continue;
+            }
+
+            if (
+                (drawable.enabledEffects & ~StampBuffer.BATCHED_EFFECTS) !== 0 ||
+                !this.canBatchDrawable(drawable)
+            ) {
+                flush();
+                this._drawThese([drawableID], ShaderManager.DRAW_MODE.default, this._projection, options);
+                continue;
+            }
+
+            const scale = drawable.scale;
+            if (scaleDiffers) {
+                scale[0] = scale[0] * framebufferWidth / nativeWidth;
+                scale[1] = scale[1] * framebufferHeight / nativeHeight;
+            }
+            const texture = skin.getTexture(scale);
+            if (texture) {
+                batcher.addDrawable(drawable, texture, skin.useNearest(scale, drawable), flush);
+            }
+        }
+        flush();
     }
 
     /**
@@ -2519,9 +2563,7 @@ const originals = {
     getDrawableUniforms: Drawable.prototype.getUniforms,
     calculateTransform: Drawable.prototype._calculateTransform,
     updateSkinScale: Drawable.prototype._updateSkinScale,
-    getSkinUniforms: Skin.prototype.getUniforms,
-    getSVGTexture: SVGSkin.prototype.getTexture,
-    getBitmapTexture: BitmapSkin.prototype.getTexture
+    getSkinUniforms: Skin.prototype.getUniforms
 };
 
 /**

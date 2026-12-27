@@ -268,6 +268,53 @@ class SpriteBatcher {
     }
 
     /**
+     * Add a drawable. Its effects have to be in StampBuffer.BATCHED_EFFECTS.
+     * @param {Drawable} drawable The drawable
+     * @param {WebGLTexture} texture Its texture
+     * @param {boolean} nearest true to not smooth the texture
+     * @param {function} flush See {@link addStamps}
+     */
+    addDrawable (drawable, texture, nearest, flush) {
+        if (this._instanceCount === MAX_INSTANCES) {
+            flush();
+        }
+
+        const uniforms = drawable.getUniforms();
+        const effects = drawable.enabledEffects;
+        let effectBits = 0;
+        let ghost = 1;
+        if (effects !== 0) {
+            if ((effects & GHOST_MASK) !== 0) {
+                ghost = uniforms.u_ghost;
+                if (ghost === 0) return;
+            }
+            if ((effects & COLOR_MASK) !== 0) {
+                effectBits |= EFFECT_COLOR;
+                this._features |= FEATURE_COLOR;
+            }
+            if ((effects & BRIGHTNESS_MASK) !== 0) {
+                effectBits |= EFFECT_BRIGHTNESS;
+            }
+        }
+
+        const unit = this._getUnit(texture, nearest);
+        const matrix = uniforms.u_modelMatrix;
+        const instances = this._instances;
+        const index = this._instanceCount++ * INSTANCE_FLOATS;
+        instances[index] = matrix[0];
+        instances[index + 1] = matrix[1];
+        instances[index + 2] = matrix[4];
+        instances[index + 3] = matrix[5];
+        instances[index + 4] = matrix[12];
+        instances[index + 5] = matrix[13];
+        instances[index + 6] = unit;
+        instances[index + 7] = effectBits;
+        instances[index + 8] = uniforms.u_color;
+        instances[index + 9] = uniforms.u_brightness;
+        instances[index + 10] = ghost;
+    }
+
+    /**
      * Add pen lines.
      * @param {Float32Array} lines Pen lines in the format of PenSkin#attribute_data
      * @param {number} start Index of the first float
