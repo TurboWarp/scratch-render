@@ -1690,21 +1690,28 @@ class TouchingQueries {
     /**
      * Get what is needed to answer questions about a drawable, even after it moves.
      * @param {Drawable} drawable The last question was about it.
-     * @returns {{shape: Shape, scene: Scene, maxArea: number}|null} null if that isn't possible. maxArea is for how many
-     * pixels it's allowed to do that.
+     * @returns {{shape: Shape, scene: Scene, maxArea: number, isClamped: boolean}|null} null if that isn't possible.
+     * maxArea is for how many pixels it's allowed to do that. If isClamped is false, bounds can be outside of the stage,
+     * and then only isTouchingColor() knows the answer.
      */
     getState (drawable) {
         const renderer = this._renderer;
         const shape = getShape(drawable);
         if (
-            !drawable.skin || !isUsual(drawable) || renderer.offscreenTouching || !shape.hasTexture || shape.textureVersion !== drawable.shapeVersion ||
+            !drawable.skin || !isUsual(drawable) ||
+            !shape.hasTexture || shape.textureVersion !== drawable.shapeVersion ||
             !shape.isPrepared() || !shape.isSimple || shape.silhouetteVersion !== drawable.skin._silhouette.version
         ) return null;
         const scene = this._scene;
         scene.update(drawable);
         if (!scene.isUsual()) return null;
         const maxPixels = renderer._getMaxPixelsForCPU();
-        return {shape, scene, maxArea: Math.floor((maxPixels - 1) / (scene.drawables.length + 1))};
+        return {
+            shape,
+            scene,
+            maxArea: Math.floor((maxPixels - 1) / (scene.drawables.length + 1)),
+            isClamped: !renderer.offscreenTouching
+        };
     }
 
     /**
