@@ -315,7 +315,7 @@ class PenSkin extends Skin {
         // For some reason, looking up the size of a buffer through .length can be slow,
         // so use a constant instead.
         if (this.attribute_index + (PEN_ATTRIBUTE_STRIDE * iters) > PEN_ATTRIBUTE_BUFFER_SIZE) {
-            this._flushFullBuffer();
+            this._flushLines();
         }
 
         // For compatibility with Scratch 2.0, offset pen lines of width 1 and 3 so they're pixel-aligned.
@@ -551,7 +551,7 @@ class PenSkin extends Skin {
         if (this._stamps !== null && this._stamps.count !== 0) {
             this._flushStamps();
         } else if (this.attribute_index !== 0) {
-            this._flushLines();
+            this._drawOnlyLines();
         }
     }
 
@@ -607,17 +607,6 @@ class PenSkin extends Skin {
         this._isLineShaderReady = false;
         this._discardWaiting();
         this.markLayerChanged();
-    }
-
-    /**
-     * Called when there is no more space for lines.
-     */
-    _flushFullBuffer () {
-        if (this._clearIsWaiting || (this._stamps !== null && this._stamps.count !== 0)) {
-            this._flushAll(false);
-        } else {
-            this._flushLines();
-        }
     }
 
     /**
@@ -714,9 +703,20 @@ class PenSkin extends Skin {
     }
 
     /**
-     * Draw all lines that are waiting.
+     * Draw all lines that are waiting, and everything that has to be drawn before them. Extensions can replace this.
      */
     _flushLines () {
+        if (this._clearIsWaiting || (this._stamps !== null && this._stamps.count !== 0)) {
+            this._flushAll(false);
+        } else {
+            this._drawOnlyLines();
+        }
+    }
+
+    /**
+     * Draw all lines that are waiting. There must not be any stamps.
+     */
+    _drawOnlyLines () {
         if (!this._isLineShaderReady) {
             twgl.bindFramebufferInfo(this._renderer.gl, this.framebufferInfo);
             this._setUpLineShader();
