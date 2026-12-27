@@ -158,6 +158,38 @@ test('all texture units that the shader can read have a new texture before the f
     assert.deepEqual(textures, ['A', 'B']);
 });
 
+test('batches with only lines do not read old textures', () => {
+    const calls = [];
+    const gl = new Proxy({TEXTURE0: 0}, {
+        get: (target, name) => (name in target ? target[name] : (...args) => {
+            calls.push([name, ...args]);
+            return name === 'createTexture' ? {name: 'empty'} : null;
+        })
+    });
+    const batcher = new SpriteBatcher(gl);
+    const program = {units: 1, unitMap: new Int32Array(16)};
+    batcher._getProgram = () => program;
+    const {stamps, createDrawable} = setup();
+    const drawables = [createDrawable([10, 10], [5, 5]), createDrawable([10, 10], [5, 5])];
+    const skins = drawables.map(i => i.skin);
+    const lines = new Float32Array(LINE_FLOATS);
+    drawables.forEach(i => stamps.add(i, 0));
+    batcher.addStamps(stamps, lines, 0, skins, 480, 360, 1, () => {});
+    batcher.draw([], [480, 360]);
+    assert.deepEqual(Array.from(program.unitMap).slice(0, 3), [0, 1, 0]);
+
+    // Now there is a line and a stamp outside of the stage.
+    stamps.count = 0;
+    drawables[0].setPosition(1000, 0);
+    stamps.add(drawables[0], 0);
+    calls.length = 0;
+    batcher.addStamps(stamps, lines, lines.length, skins, 480, 360, 1, () => {});
+    batcher.draw([], [480, 360]);
+    assert.ok(calls.some(i => i[0] === 'drawArraysInstanced'));
+    assert.deepEqual(Array.from(program.unitMap), new Array(16).fill(0));
+    assert.deepEqual(calls.filter(i => i[0] === 'bindTexture').map(i => i[2].name), ['empty']);
+});
+
 test('skips stamps outside of the stage and with invalid positions', () => {
     const {stamps, createDrawable, add, batcher} = setup();
     const drawable = createDrawable([10, 10], [5, 5]);

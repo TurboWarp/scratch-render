@@ -194,6 +194,12 @@ class SpriteBatcher {
         }
         gl.bindVertexArray(null);
 
+        /** Used if there is nothing else to put into a texture unit. */
+        this._emptyTexture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this._emptyTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+
         // The same texture can be needed with and without smoothing. Samplers also leave the parameters of the
         // textures alone.
         const createSampler = filter => {
@@ -641,7 +647,7 @@ class SpriteBatcher {
         }
 
         const gl = this._gl;
-        const units = this._unitCount;
+        let units = this._unitCount;
         if (this._instanceCount !== 0) {
             gl.bindBuffer(gl.ARRAY_BUFFER, this._instanceBuffer);
             // Not bufferSubData, for the same reason as in PenSkin#_flushLines.
@@ -673,6 +679,12 @@ class SpriteBatcher {
 
         let ready = false;
         let bind = units;
+        if (units === 0) {
+            // There are only lines, but the shader still has samplers.
+            units = 1;
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, this._emptyTexture);
+        }
         for (let i = 0; i < this._drawCount; i++) {
             const {isLines, start, end, bindEnd} = this._draws[i];
             if (isLines) {
@@ -744,7 +756,7 @@ class SpriteBatcher {
         gl.useProgram(info.program);
         gl.uniformMatrix4fv(info.projection, false, projection);
         gl.uniform2f(info.stageSize, stageSize[0], stageSize[1]);
-        if (info.units !== units && units !== 0) {
+        if (info.units !== units) {
             // Units that aren't used could have no texture, or the one that we are drawing to.
             info.unitMap.fill(0);
             for (let i = 0; i < units; i++) {

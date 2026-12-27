@@ -206,6 +206,25 @@ const runStampScenarios = async Renderer => {
         }
     };
 
+    scenarios['batch with only lines after the pen layer was in a texture unit'] = ({renderer, penSkin, add}) => {
+        add(createSolid(200, 200, 200, 0), 'background');
+        const a = add(createSolid(60, 0, 255, 0));
+        const b = add(createSolid(50, 0, 0, 255));
+        const line = {diameter: 3, color4f: [1, 0, 0, 0.5]};
+        for (let frame = 0; frame < 3; frame++) {
+            renderer.updateDrawablePosition(a, [0, 0]);
+            renderer.penStamp(penSkin, a);
+            renderer.penStamp(penSkin, b);
+            renderer.dirty = true;
+            renderer.draw();
+            renderer.updateDrawablePosition(a, [600, 0]);
+            renderer.penStamp(penSkin, a);
+            renderer.penLine(penSkin, line, -200, frame * 5, 200, frame * 30);
+            renderer.dirty = true;
+            renderer.draw();
+        }
+    };
+
     const results = [];
     for (const name of Object.keys(scenarios)) {
         const outputs = [];
