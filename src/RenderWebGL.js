@@ -12,6 +12,8 @@ const PenSkin = require('./PenSkin');
 const RenderConstants = require('./RenderConstants');
 const ShaderManager = require('./ShaderManager');
 const SVGSkin = require('./SVGSkin');
+const SpriteBatcher = require('./SpriteBatcher');
+const StampBuffer = require('./StampBuffer');
 const TextBubbleSkin = require('./TextBubbleSkin');
 const EffectTransform = require('./EffectTransform');
 const CanvasMeasurementProvider = require('./util/canvas-measurement-provider');
@@ -26,6 +28,12 @@ const __blendColor = new Uint8ClampedArray(4);
 // More pixels than this and we give up to the GPU and take the cost of readPixels
 // Width * Height * Number of drawables at location
 const __cpuTouchingColorPixelCount = 4e4;
+
+/**
+ * Value of RenderWebGL#dirty if the only thing that happened since the last frame are pen blocks. They might have drawn
+ * the same as in the last frame. Everything that isn't false means dirty, and other changes replace this with true.
+ */
+const DIRTY_PEN = 'pen';
 
 /**
  * @callback RenderWebGL#idFilterFunc
@@ -244,6 +252,53 @@ class RenderWebGL extends EventEmitter {
             exit: () => this._exitDrawBackground()
         };
 
+        /**
+         * Draws many sprites at once. null if the browser doesn't support it.
+         * @type {SpriteBatcher|null}
+         */
+        this.spriteBatcher = null;
+
+        /**
+         * true if spriteBatcher is ready. Everything has to work the same without it.
+         * @type {boolean}
+         */
+        this.canUseSpriteBatcher = false;
+
+        /**
+         * Changes every time that waiting stamps are drawn. See {@link flushStampsOfSkin}.
+         * @type {number}
+         */
+        this._stampGeneration = 0;
+
+        /**
+         * Changes every time that a skin changes which has been stamped before.
+         * @type {number}
+         */
+        this._stampedSkinChanges = 0;
+
+        /**
+         * Set when the content of the pen layer changes. Reset by {@link draw}.
+         * @type {boolean}
+         */
+        this.penLayerChanged = false;
+
+        /**
+         * true while this renderer draws something, to recognize when something else does.
+         * @type {boolean}
+         */
+        this.isDrawing = false;
+
+        /**
+         * If true, pen blocks are not allowed to wait. See {@link _watchDrawCalls}.
+         * @type {boolean}
+         */
+        this.hasForeignDrawCalls = false;
+
+        if (SpriteBatcher.isSupported(gl)) {
+            this.spriteBatcher = new SpriteBatcher(gl);
+            this._watchDrawCalls();
+        }
+
         /** @type {Array.<snapshotCallback>} */
         this._snapshotCallbacks = [];
 
@@ -262,6 +317,7 @@ class RenderWebGL extends EventEmitter {
 
         this.offscreenTouching = false;
 
+        /** @type {boolean|string} See {@link DIRTY_PEN} */
         this.dirty = true;
 
         /**
@@ -671,6 +727,7 @@ class RenderWebGL extends EventEmitter {
 
     _reskin (skinId, newSkin) {
         const oldSkin = this._allSkins[skinId];
+        this.flushStampsOfSkin(oldSkin);
         this._allSkins[skinId] = newSkin;
 
         // Tell drawables to update
@@ -706,6 +763,7 @@ class RenderWebGL extends EventEmitter {
      */
     destroySkin (skinId) {
         const oldSkin = this._allSkins[skinId];
+        this.flushStampsOfSkin(oldSkin);
         oldSkin.dispose();
         delete this._allSkins[skinId];
     }
@@ -935,7 +993,76 @@ class RenderWebGL extends EventEmitter {
         return null;
     }
 
+    /**
+     * Stamps are drawn later to draw many of them at once. Call this before a skin changes.
+     * @param {Skin} skin The skin that is about to change.
+     */
+    flushStampsOfSkin (skin) {
+        if (skin && skin._stampGeneration !== -1) {
+            if (skin._stampGeneration === this._stampGeneration) {
+                this._doExitDrawRegion();
+            }
+            this._stampedSkinChanges++;
+        }
+    }
+
+    /**
+     * Extensions can draw with our WebGL context. Most of them tell the renderer first (see {@link enterDrawRegion}),
+     * so everything happens in the right order. Some draw right away on the framebuffer that the previous pen block
+     * left behind. The order would be wrong if that block didn't draw yet, so find out if there is such an extension.
+     * @private
+     */
+    _watchDrawCalls () {
+        const gl = this._gl;
+        const watch = name => {
+            const original = gl[name];
+            gl[name] = (...args) => {
+                if (!this.isDrawing) {
+                    const penSkin = this._allSkins[this._penSkinId];
+                    if (penSkin) {
+                        penSkin.onForeignDrawCall();
+                    }
+                }
+                return original.apply(gl, args);
+            };
+        };
+        watch('drawArrays');
+        watch('drawElements');
+        watch('drawArraysInstanced');
+        watch('drawElementsInstanced');
+    }
+
+    /**
+     * Draw the quad from _createGeometry() with the current state.
+     * @private
+     */
+    _drawQuad () {
+        this.isDrawing = true;
+        twgl.drawBufferInfo(this._gl, this._bufferInfo, this._gl.TRIANGLES);
+        this.isDrawing = false;
+    }
+
+    /**
+     * Check if SpriteBatcher will draw a drawable like _drawThese does. That is not the case if an extension replaced
+     * something. Does not check effects.
+     * @param {Drawable} drawable The drawable
+     * @returns {boolean} true if SpriteBatcher can be used.
+     */
+    canBatchDrawable (drawable) {
+        return (
+            this.canUseSpriteBatcher &&
+            this._drawThese === originals.drawThese &&
+            this._shaderManager.getShader === originals.getShader &&
+            this._shaderManager._buildShader === originals.buildShader &&
+            drawable.getUniforms === originals.getDrawableUniforms &&
+            drawable._calculateTransform === originals.calculateTransform &&
+            drawable._updateSkinScale === originals.updateSkinScale &&
+            drawable.skin.getUniforms === originals.getSkinUniforms
+        );
+    }
+
     skinWasAltered (skin) {
+        this.flushStampsOfSkin(skin);
         // This is very hot function.
         for (let i = 0; i < this._drawList.length; i++) {
             const drawableId = this._drawList[i];
@@ -953,9 +1080,19 @@ class RenderWebGL extends EventEmitter {
         if (!this.dirty) {
             return;
         }
-        this.dirty = false;
 
+        if (!this.canUseSpriteBatcher && this.spriteBatcher !== null) {
+            this.canUseSpriteBatcher = this.spriteBatcher.isReady();
+        }
+
+        // Pen blocks could be waiting. This draws them, if they are different from the last time.
         this._doExitDrawRegion();
+        const isSameFrame = this.dirty === DIRTY_PEN && !this.penLayerChanged;
+        this.dirty = false;
+        this.penLayerChanged = false;
+        if (isSameFrame) {
+            return;
+        }
 
         const gl = this._gl;
 
@@ -971,11 +1108,16 @@ class RenderWebGL extends EventEmitter {
         gl.clear(gl.COLOR_BUFFER_BIT);
 
         const snapshotRequested = this._snapshotCallbacks.length > 0;
-        this._drawThese(this._drawList, ShaderManager.DRAW_MODE.default, this._projection, {
+        const options = {
             framebufferWidth: gl.canvas.width,
             framebufferHeight: gl.canvas.height,
             skipPrivateSkins: snapshotRequested
-        });
+        };
+        if (this.canUseSpriteBatcher && this._drawThese === originals.drawThese) {
+            this._drawFrameInBatches(options);
+        } else {
+            this._drawThese(this._drawList, ShaderManager.DRAW_MODE.default, this._projection, options);
+        }
         if (snapshotRequested) {
             const snapshot = gl.canvas.toDataURL();
             this._snapshotCallbacks.forEach(cb => cb(snapshot));
@@ -984,6 +1126,54 @@ class RenderWebGL extends EventEmitter {
             // that were skipped this frame will become visible again shortly.
             this.dirty = true;
         }
+    }
+
+    /**
+     * Does the same as _drawThese(), but draws as many drawables as possible with the same WebGL calls.
+     * @param {object} options The options for _drawThese()
+     * @private
+     */
+    _drawFrameInBatches (options) {
+        const batcher = this.spriteBatcher;
+        const flush = () => {
+            this.isDrawing = true;
+            batcher.draw(this._projection, framebufferSize);
+            this.isDrawing = false;
+        };
+        const {framebufferWidth, framebufferHeight, skipPrivateSkins} = options;
+        const framebufferSize = [framebufferWidth, framebufferHeight];
+        const nativeWidth = this._nativeSize[0];
+        const nativeHeight = this._nativeSize[1];
+        const scaleDiffers = framebufferWidth !== nativeWidth && framebufferHeight !== nativeHeight;
+
+        for (let i = 0; i < this._drawList.length; i++) {
+            const drawableID = this._drawList[i];
+            const drawable = this._allDrawables[drawableID];
+            const skin = drawable.skin;
+            if (!drawable.getVisible() || !skin || (skipPrivateSkins && skin.private)) {
+                continue;
+            }
+
+            if (
+                (drawable.enabledEffects & ~StampBuffer.BATCHED_EFFECTS) !== 0 ||
+                !this.canBatchDrawable(drawable)
+            ) {
+                flush();
+                this._drawThese([drawableID], ShaderManager.DRAW_MODE.default, this._projection, options);
+                continue;
+            }
+
+            const scale = drawable.scale;
+            if (scaleDiffers) {
+                scale[0] = scale[0] * framebufferWidth / nativeWidth;
+                scale[1] = scale[1] * framebufferHeight / nativeHeight;
+            }
+            const texture = skin.getTexture(scale);
+            if (texture) {
+                batcher.addDrawable(drawable, texture, skin.useNearest(scale, drawable), flush);
+            }
+        }
+        flush();
     }
 
     /**
@@ -1238,7 +1428,7 @@ class RenderWebGL extends EventEmitter {
 
             const currentShader = this._shaderManager.getShader(ShaderManager.DRAW_MODE.background, 0);
             twgl.setUniforms(currentShader, uniforms);
-            twgl.drawBufferInfo(gl, this._bufferInfo, gl.TRIANGLES);
+            this._drawQuad();
 
             // Draw the candidate drawables on top of the background.
             this._drawThese(candidateIDs, ShaderManager.DRAW_MODE.default, projection,
@@ -1917,11 +2107,21 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * Like setting dirty to true, but only for things that change nothing except the pen layer.
+     * @private
+     */
+    _setPenDirty () {
+        if (!this.dirty) {
+            this.dirty = DIRTY_PEN;
+        }
+    }
+
+    /**
      * Clear a pen layer.
      * @param {int} penSkinID - the unique ID of a Pen Skin.
      */
     penClear (penSkinID) {
-        this.dirty = true;
+        this._setPenDirty();
         const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
         skin.clear();
     }
@@ -1934,7 +2134,7 @@ class RenderWebGL extends EventEmitter {
      * @param {number} y - the Y coordinate of the point to draw.
      */
     penPoint (penSkinID, penAttributes, x, y) {
-        this.dirty = true;
+        this._setPenDirty();
         const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
         skin.drawPoint(penAttributes, x, y);
     }
@@ -1949,7 +2149,7 @@ class RenderWebGL extends EventEmitter {
      * @param {number} y1 - the Y coordinate of the end of the line.
      */
     penLine (penSkinID, penAttributes, x0, y0, x1, y1) {
-        this.dirty = true;
+        this._setPenDirty();
         const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
         skin.drawLine(penAttributes, x0, y0, x1, y1);
     }
@@ -1962,7 +2162,7 @@ class RenderWebGL extends EventEmitter {
      * @param {number} end - index where the last line ends.
      */
     penLines (penSkinID, lines, start, end) {
-        this.dirty = true;
+        this._setPenDirty();
         const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
         skin.drawLines(lines, start, end);
     }
@@ -1982,6 +2182,21 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * @param {Drawable} drawable The drawable to stamp
+     * @returns {Rectangle|null} The part of the stage that it is on. null if it is outside.
+     * @private
+     */
+    _getStampBounds (drawable) {
+        const bounds = drawable.getFastBounds();
+        // Ideally we wouldn't need to check offscreenTouching at all here, but the camera extensions
+        // do too many crazy things to risk changing this control flow.
+        if (!this.offscreenTouching) {
+            bounds.clamp(this._xLeft, this._xRight, this._yBottom, this._yTop);
+        }
+        return (bounds.width === 0 || bounds.height === 0) ? null : bounds;
+    }
+
+    /**
      * Stamp a Drawable onto a pen layer.
      * @param {int} penSkinID - the unique ID of a Pen Skin.
      * @param {int} stampID - the unique ID of the Drawable to use as the stamp.
@@ -1996,22 +2211,35 @@ class RenderWebGL extends EventEmitter {
             return;
         }
 
-        const bounds = stampDrawable.getFastBounds();
-        // Ideally we wouldn't need to check offscreenTouching at all here, but the camera extensions
-        // do too many crazy things to risk changing this control flow.
-        if (!this.offscreenTouching) {
-            bounds.clamp(this._xLeft, this._xRight, this._yBottom, this._yTop);
+        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
+        if (skin.canBatchStamp(stampDrawable)) {
+            const quality = skin.renderQuality;
+            const scaleX = stampDrawable._scale[0] * quality;
+            const scaleY = stampDrawable._scale[1] * quality;
+            if (!stampDrawable.skin.hasTexture(scaleX, scaleY)) {
+                // Don't create textures for stamps that nobody will see. Sprites outside of the stage can be huge.
+                if (this._getStampBounds(stampDrawable) === null) {
+                    return;
+                }
+                // This can change the silhouette, which touching blocks use. Browsers can also decide to draw a
+                // <canvas> with or without the GPU depending on what happened before, which changes how smooth it is.
+                // So don't wait until the stamp is drawn.
+                stampDrawable.skin.getTexture([scaleX, scaleY]);
+            }
+            skin.addStamp(stampDrawable);
+            this._setPenDirty();
+            return;
         }
-        if (bounds.width === 0 || bounds.height === 0) {
+
+        const bounds = this._getStampBounds(stampDrawable);
+        if (bounds === null) {
             return;
         }
 
         this._doExitDrawRegion();
 
-        const skin = /** @type {PenSkin} */ this._allSkins[penSkinID];
-
         const gl = this._gl;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, skin._framebuffer.framebuffer);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, skin.framebufferInfo.framebuffer);
 
         // Limit size of viewport to the bounds around the stamp Drawable and create the projection matrix for the draw.
         // TW: We upscale the "stage space" to "screen space" and then snap the coordinates so that tiled projects
@@ -2045,8 +2273,7 @@ class RenderWebGL extends EventEmitter {
             framebufferWidth: this._nativeSize[0] * quality,
             framebufferHeight: this._nativeSize[1] * quality
         });
-        skin._silhouetteDirty = true;
-        this.dirty = true;
+        skin.markLayerChanged();
     }
 
     /* ******
@@ -2245,7 +2472,7 @@ class RenderWebGL extends EventEmitter {
             }
 
             twgl.setUniforms(currentShader, uniforms);
-            twgl.drawBufferInfo(gl, this._bufferInfo, gl.TRIANGLES);
+            this._drawQuad();
         }
 
         this._regionId = null;
@@ -2484,6 +2711,19 @@ RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreen
 const originalGetFencedPosition = RenderWebGL.prototype.getFencedPositionOfDrawable;
 const originalPenLine = RenderWebGL.prototype.penLine;
 const originalPenPoint = RenderWebGL.prototype.penPoint;
+
+/**
+ * Extensions can replace these. See {@link RenderWebGL#canBatchDrawable}.
+ */
+const originals = {
+    drawThese: RenderWebGL.prototype._drawThese,
+    getShader: ShaderManager.prototype.getShader,
+    buildShader: ShaderManager.prototype._buildShader,
+    getDrawableUniforms: Drawable.prototype.getUniforms,
+    calculateTransform: Drawable.prototype._calculateTransform,
+    updateSkinScale: Drawable.prototype._updateSkinScale,
+    getSkinUniforms: Skin.prototype.getUniforms
+};
 
 /**
  * Values for setUseGPU()

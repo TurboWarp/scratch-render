@@ -1,9 +1,12 @@
 const twgl = require('twgl.js');
 
 const RenderConstants = require('./RenderConstants');
+const BitmapSkin = require('./BitmapSkin');
 const Skin = require('./Skin');
+const SVGSkin = require('./SVGSkin');
 
 const ShaderManager = require('./ShaderManager');
+const StampBuffer = require('./StampBuffer');
 
 /**
  * Attributes to use when drawing with the pen
@@ -28,6 +31,9 @@ const PEN_ATTRIBUTE_BUFFER_SIZE = 163800;
 const PEN_ATTRIBUTE_STRIDE = 10;
 const PEN_ATTRIBUTE_STRIDE_BYTES = PEN_ATTRIBUTE_STRIDE * 4;
 
+/** Maximum number of stamps that wait to be drawn together. */
+const MAX_STAMPS = 4096;
+
 class PenSkin extends Skin {
     /**
      * Create a Skin which implements a Scratch pen layer.
@@ -42,8 +48,35 @@ class PenSkin extends Skin {
         /** @type {Array<number>} */
         this._size = null;
 
-        /** @type {WebGLFramebuffer} */
-        this._framebuffer = null;
+        /**
+         * The framebuffer to draw on this skin.
+         * @type {module:twgl.FramebufferInfo}
+         */
+        this.framebufferInfo = null;
+
+        /**
+         * The lines and stamps that drew the entire content of the layer. If a project clears it and draws the same
+         * again in the next frame, there is nothing to do.
+         */
+        this._layer = {
+            /** false if the content is not known. */
+            isValid: false,
+            lines: new Int32Array(0),
+            lineCount: 0,
+            stamps: new Int32Array(0),
+            stampCount: 0,
+            /** RenderWebGL#_stampedSkinChanges from when it was drawn. */
+            skinChanges: 0
+        };
+
+        /**
+         * true if the layer has to be cleared before drawing the lines and stamps that are waiting.
+         * @type {boolean}
+         */
+        this._clearIsWaiting = false;
+
+        /** true if something else might draw on the framebuffer. */
+        this._isFramebufferShared = false;
 
         /** @type {boolean} */
         this._silhouetteDirty = false;
@@ -79,6 +112,21 @@ class PenSkin extends Skin {
         /** @type {twgl.ProgramInfo} */
         this._lineShader = this._renderer._shaderManager.getShader(ShaderManager.DRAW_MODE.line, NO_EFFECTS);
 
+        /**
+         * Stamps that haven't been drawn yet. Created by the first stamp.
+         * @type {StampBuffer|null}
+         */
+        this._stamps = null;
+
+        /**
+         * Projection matrix for drawing all stamps with the same viewport.
+         * @type {module:twgl/m4.Mat4}
+         */
+        this._stampProjection = twgl.m4.identity();
+
+        /** To find out if something replaced it. */
+        this._originalLineRegionExit = this._lineOnBufferDrawRegionId.exit;
+
         // Draw region used to preserve texture when resizing
         this._drawTextureShader = this._renderer._shaderManager.getShader(ShaderManager.DRAW_MODE.default, NO_EFFECTS);
         /** @type {object} */
@@ -97,6 +145,10 @@ class PenSkin extends Skin {
         this.attribute_glbuffer = gl.createBuffer();
         this.attribute_index = 0;
         this.attribute_data = new Float32Array(PEN_ATTRIBUTE_BUFFER_SIZE);
+        /** The same memory as attribute_data. */
+        this._attributeInts = new Int32Array(this.attribute_data.buffer);
+        /** true if _setUpLineShader() was called and nothing changed the WebGL state since then. */
+        this._isLineShaderReady = false;
 
         if (gl.drawArraysInstanced) {
             // WebGL2 has native instanced rendering
@@ -165,6 +217,15 @@ class PenSkin extends Skin {
     }
 
     /**
+     * Extensions use this name to draw on the layer.
+     * @type {module:twgl.FramebufferInfo}
+     */
+    get _framebuffer () {
+        this._isFramebufferShared = true;
+        return this.framebufferInfo;
+    }
+
+    /**
      * @return {Array<number>} the "native" size, in texels, of this skin. [width, height]
      */
     get size () {
@@ -183,6 +244,7 @@ class PenSkin extends Skin {
      * @return {WebGLTexture} The GL texture representation of this skin when drawing at the given size.
      */
     getTexture (scale) {
+        this._drawWaiting();
         return this._texture;
     }
 
@@ -190,14 +252,41 @@ class PenSkin extends Skin {
      * Clear the pen layer.
      */
     clear () {
+        // Nobody will see what hasn't been drawn yet.
+        this._discardWaiting();
+
+        if (this._canWait()) {
+            // The next blocks often draw the same as what is already there, so wait for them.
+            this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
+            this._clearIsWaiting = true;
+            return;
+        }
+
         this._renderer.enterDrawRegion(this._usePenBufferDrawRegionId);
+        this._clearLayer();
+    }
+
+    /**
+     * Clear the current framebuffer, which has to be the one of this skin.
+     */
+    _clearLayer () {
 
         /* Reset framebuffer to transparent black */
         const gl = this._renderer.gl;
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
+        this.markLayerChanged();
+    }
 
+    /**
+     * Call this after drawing on the layer.
+     */
+    markLayerChanged () {
+        this._layer.isValid = false;
         this._silhouetteDirty = true;
+        this._renderer.penLayerChanged = true;
+        // Can already be set, but not if nothing told the renderer about this.
+        this._renderer._setPenDirty();
     }
 
     /**
@@ -276,8 +365,6 @@ class PenSkin extends Skin {
         } else {
             this._repeatLine(index);
         }
-
-        this._silhouetteDirty = true;
     }
 
     /**
@@ -317,8 +404,6 @@ class PenSkin extends Skin {
                 this._repeatLine(index);
             }
         }
-
-        this._silhouetteDirty = true;
     }
 
     /**
@@ -335,12 +420,245 @@ class PenSkin extends Skin {
     }
 
     /**
+     * Check whether a drawable can be stamped with {@link addStamp}. If not, it has to be drawn right away.
+     * Several extensions change how things are drawn by replacing internal functions. We don't want to break them.
+     * @param {Drawable} drawable - the drawable to stamp.
+     * @returns {boolean} true if the result will be the same.
+     */
+    canBatchStamp (drawable) {
+        const skin = drawable.skin;
+        return (
+            this._canWait() &&
+            (drawable.enabledEffects & ~StampBuffer.BATCHED_EFFECTS) === 0 &&
+            this._renderer.canBatchDrawable(drawable) &&
+            // Other skins might change without telling the renderer before that.
+            (skin.getTexture === originalSVGTexture || skin.getTexture === originalBitmapTexture)
+        );
+    }
+
+    /**
+     * @returns {boolean} true if stamps and clearing can wait until something needs the layer.
+     */
+    _canWait () {
+        return (
+            this._renderer.canUseSpriteBatcher &&
+            !this._renderer.hasForeignDrawCalls &&
+            this._flushLines === originalFlushLines &&
+            this._lineOnBufferDrawRegionId.exit === this._originalLineRegionExit
+        );
+    }
+
+    /**
+     * Called before something else draws with our WebGL context.
+     */
+    onForeignDrawCall () {
+        // It could be on this layer.
+        this._layer.isValid = false;
+        if (this._renderer._regionId !== this._lineOnBufferDrawRegionId) {
+            return;
+        }
+
+        if (this._clearIsWaiting) {
+            this._renderer.hasForeignDrawCalls = true;
+            // Clear now, without changing the state that was set up for drawing.
+            const gl = this._renderer.gl;
+            const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+            const clearColor = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebufferInfo.framebuffer);
+            this._clearLayer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.clearColor(...clearColor);
+            this._clearIsWaiting = false;
+        }
+        if (this._stamps !== null && this._stamps.count !== 0) {
+            // These will be in front of whatever is drawn now, but only this time.
+            this._renderer.hasForeignDrawCalls = true;
+        }
+    }
+
+    /**
+     * Stamp a drawable. It will be drawn later together with others. Leaving the draw region draws it.
+     * @param {Drawable} drawable - the drawable to stamp the way it looks right now. See {@link canBatchStamp}.
+     */
+    addStamp (drawable) {
+        // Lines and stamps wait in the same region, so that they can be drawn in the correct order.
+        this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
+
+        if (this._stamps === null) {
+            this._stamps = new StampBuffer(new ArrayBuffer(MAX_STAMPS * StampBuffer.STAMP_BYTES), 0, MAX_STAMPS);
+        } else if (this._stamps.count === MAX_STAMPS) {
+            this._flushAll(false);
+        }
+
+        drawable.skin._stampGeneration = this._renderer._stampGeneration;
+
+        this._stamps.add(drawable, this.attribute_index);
+    }
+
+    /**
+     * Forget the lines and stamps that haven't been drawn yet.
+     */
+    _discardWaiting () {
+        this.attribute_index = 0;
+        if (this._stamps !== null && this._stamps.count !== 0) {
+            this._stamps.count = 0;
+            // Skins with an older number aren't in the buffer anymore.
+            this._renderer._stampGeneration++;
+        }
+    }
+
+    /**
+     * Do everything that is waiting.
+     * @param {boolean} isComplete - false if more lines and stamps will follow before anything uses the layer.
+     */
+    _flushAll (isComplete) {
+        if (this._clearIsWaiting) {
+            this._clearIsWaiting = false;
+            if (isComplete && this._isSameAsLayer()) {
+                this._discardWaiting();
+                return;
+            }
+            twgl.bindFramebufferInfo(this._renderer.gl, this.framebufferInfo);
+            this._clearLayer();
+            if (isComplete) {
+                this._rememberLayer();
+                this._drawAll();
+                this._layer.isValid = true;
+                return;
+            }
+        }
+        this._drawAll();
+    }
+
+    /**
+     * @returns {boolean} true if clearing the layer and drawing everything that is waiting would change nothing.
+     */
+    _isSameAsLayer () {
+        const layer = this._layer;
+        const stampCount = this._stamps === null ? 0 : this._stamps.count;
+        if (
+            !layer.isValid ||
+            this._isFramebufferShared ||
+            layer.lineCount !== this.attribute_index ||
+            layer.stampCount !== stampCount ||
+            (stampCount !== 0 && layer.skinChanges !== this._renderer._stampedSkinChanges)
+        ) {
+            return false;
+        }
+        // Integers are quicker to compare, and are the same if NaN is.
+        const isSame = (a, b, length) => {
+            for (let i = 0; i < length; i++) {
+                if (a[i] !== b[i]) return false;
+            }
+            return true;
+        };
+        return (
+            isSame(this._attributeInts, layer.lines, layer.lineCount) &&
+            (stampCount === 0 || isSame(this._stamps.i32, layer.stamps, stampCount * StampBuffer.STAMP_BYTES / 4))
+        );
+    }
+
+    /**
+     * Remember the lines and stamps that are waiting for {@link _isSameAsLayer}. Call this if the layer is empty.
+     */
+    _rememberLayer () {
+        const copy = (from, length, to) => {
+            if (to.length < length) {
+                to = new Int32Array(Math.min(length * 2, from.length));
+            }
+            to.set(from.subarray(0, length));
+            return to;
+        };
+        const layer = this._layer;
+        layer.lineCount = this.attribute_index;
+        layer.lines = copy(this._attributeInts, layer.lineCount, layer.lines);
+        layer.stampCount = this._stamps === null ? 0 : this._stamps.count;
+        if (layer.stampCount !== 0) {
+            layer.stamps = copy(this._stamps.i32, layer.stampCount * StampBuffer.STAMP_BYTES / 4, layer.stamps);
+        }
+        layer.skinChanges = this._renderer._stampedSkinChanges;
+    }
+
+    /**
+     * Draw all lines and stamps that are waiting.
+     */
+    _drawAll () {
+        if (this._stamps !== null && this._stamps.count !== 0) {
+            this._flushStamps();
+        } else if (this.attribute_index !== 0) {
+            this._drawOnlyLines();
+        }
+    }
+
+    /**
+     * Draw all stamps and lines that are waiting, in order.
+     */
+    _flushStamps () {
+        const gl = this._renderer.gl;
+        const batcher = this._renderer.spriteBatcher;
+        const stamps = this._stamps;
+        const [stageWidth, stageHeight] = this._nativeSize;
+        const [width, height] = this._size;
+        const quality = this.renderQuality;
+
+        // Skins can create textures here, so do it before setting up any state.
+        // Without high quality pen, one Scratch unit is one pixel. The middle of the stage is always where
+        // RenderWebGL#penStamp has it, which matters if the size of the layer had to be rounded.
+        const projection = this._stampProjection;
+        projection[0] = 2 * quality / width;
+        projection[5] = -2 * quality / height;
+        projection[12] = (2 * Math.floor(stageWidth * 0.5 * quality) / width) - 1;
+        projection[13] = (2 * Math.floor(stageHeight * 0.5 * quality) / height) - 1;
+
+        let uploadedLines = false;
+        const drawLines = (start, end) => {
+            this._setUpLineShader();
+            if (!uploadedLines) {
+                this._uploadLines(this.attribute_index);
+                uploadedLines = true;
+            }
+            this._drawUploadedLines(start, end);
+        };
+        const flush = () => {
+            twgl.bindFramebufferInfo(gl, this.framebufferInfo);
+            this._renderer.isDrawing = true;
+            batcher.draw(projection, this._size, drawLines);
+            this._renderer.isDrawing = false;
+        };
+
+        batcher.addStamps(
+            stamps,
+            this.attribute_data,
+            this.attribute_index,
+            this._renderer._allSkins,
+            stageWidth,
+            stageHeight,
+            quality,
+            flush
+        );
+        flush();
+
+        // This is still the current region, but the state isn't the one for lines anymore.
+        this._isLineShaderReady = false;
+        this._discardWaiting();
+        this.markLayerChanged();
+    }
+
+    /**
      * Prepare to draw lines in the _lineOnBufferDrawRegionId region.
      */
     _enterDrawLineOnBuffer () {
-        const gl = this._renderer.gl;
+        // Extensions can rely on pen blocks doing this. The rest can wait until there is something to draw.
+        twgl.bindFramebufferInfo(this._renderer.gl, this.framebufferInfo);
+        this._isLineShaderReady = false;
+        this.attribute_index = 0;
+    }
 
-        twgl.bindFramebufferInfo(gl, this._framebuffer);
+    /**
+     * Set the parts of the WebGL state that are the same for all lines, except the framebuffer.
+     */
+    _setUpLineShader () {
+        const gl = this._renderer.gl;
 
         gl.viewport(0, 0, this._size[0], this._size[1]);
 
@@ -357,8 +675,6 @@ class PenSkin extends Skin {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.a_position_glbuffer);
         gl.enableVertexAttribArray(this.a_position_loc);
         gl.vertexAttribPointer(this.a_position_loc, 2, gl.FLOAT, false, 2 * 4, 0);
-
-        this.attribute_index = 0;
     }
 
     /**
@@ -366,7 +682,9 @@ class PenSkin extends Skin {
      */
     _exitDrawLineOnBuffer () {
         // tw: flush when exiting pen rendering
-        if (this.attribute_index) {
+        if (this._clearIsWaiting || (this._stamps !== null && this._stamps.count !== 0)) {
+            this._flushAll(true);
+        } else if (this.attribute_index) {
             this._flushLines();
         }
     }
@@ -375,7 +693,7 @@ class PenSkin extends Skin {
      * Prepare to do things with this PenSkin's framebuffer
      */
     _enterUsePenBuffer () {
-        twgl.bindFramebufferInfo(this._renderer.gl, this._framebuffer);
+        twgl.bindFramebufferInfo(this._renderer.gl, this.framebufferInfo);
     }
 
     // tw: draw region used to preserve texture when resizing
@@ -416,10 +734,43 @@ class PenSkin extends Skin {
             minMag: gl.NEAREST
         });
         twgl.setUniforms(this._drawTextureShader, uniforms);
-        twgl.drawBufferInfo(gl, this._renderer._bufferInfo, gl.TRIANGLES);
+        this._renderer._drawQuad();
     }
 
+    /**
+     * Draw all lines that are waiting, and everything that has to be drawn before them. Extensions can replace this.
+     */
     _flushLines () {
+        if (this._clearIsWaiting || (this._stamps !== null && this._stamps.count !== 0)) {
+            this._flushAll(false);
+        } else {
+            this._drawOnlyLines();
+        }
+    }
+
+    /**
+     * Draw all lines that are waiting. There must not be any stamps.
+     */
+    _drawOnlyLines () {
+        if (!this._isLineShaderReady) {
+            twgl.bindFramebufferInfo(this._renderer.gl, this.framebufferInfo);
+            this._setUpLineShader();
+            this._isLineShaderReady = true;
+        }
+        this._uploadLines(this.attribute_index);
+        this._renderer.isDrawing = true;
+        this._drawUploadedLines(0, this.attribute_index);
+        this._renderer.isDrawing = false;
+
+        this.attribute_index = 0;
+        this.markLayerChanged();
+    }
+
+    /**
+     * Copy lines to the GPU.
+     * @param {number} length - Number of floats to copy from attribute_data.
+     */
+    _uploadLines (length) {
         /** @type {WebGLRenderingContext} */
         const gl = this._renderer.gl;
 
@@ -430,29 +781,42 @@ class PenSkin extends Skin {
         // pen lines and stamps - then reuse cripples performance because it can force a synchronization.
         gl.bufferData(
             gl.ARRAY_BUFFER,
-            new Float32Array(this.attribute_data.buffer, 0, this.attribute_index),
+            new Float32Array(this.attribute_data.buffer, 0, length),
             gl.STREAM_DRAW
         );
+    }
+
+    /**
+     * Draw some of the lines from the last _uploadLines(). Needs the state of _setUpLineShader().
+     * @param {number} start - Index of the first float.
+     * @param {number} end - Index after the last float.
+     */
+    _drawUploadedLines (start, end) {
+        /** @type {WebGLRenderingContext} */
+        const gl = this._renderer.gl;
+        const offset = start * 4;
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.attribute_glbuffer);
 
         gl.enableVertexAttribArray(this.a_lineColor_loc);
         gl.vertexAttribPointer(
             this.a_lineColor_loc,
             4, gl.FLOAT, false,
-            PEN_ATTRIBUTE_STRIDE_BYTES, 0
+            PEN_ATTRIBUTE_STRIDE_BYTES, offset
         );
 
         gl.enableVertexAttribArray(this.a_lineThicknessAndLength_loc);
         gl.vertexAttribPointer(
             this.a_lineThicknessAndLength_loc,
             2, gl.FLOAT, false,
-            PEN_ATTRIBUTE_STRIDE_BYTES, 4 * 4
+            PEN_ATTRIBUTE_STRIDE_BYTES, offset + (4 * 4)
         );
 
         gl.enableVertexAttribArray(this.a_penPoints_loc);
         gl.vertexAttribPointer(
             this.a_penPoints_loc,
             4, gl.FLOAT, false,
-            PEN_ATTRIBUTE_STRIDE_BYTES, 6 * 4
+            PEN_ATTRIBUTE_STRIDE_BYTES, offset + (6 * 4)
         );
 
         if (this.instancedRendering) {
@@ -463,18 +827,15 @@ class PenSkin extends Skin {
             this.glDrawArraysInstanced(
                 gl.TRIANGLE_STRIP,
                 0, 4,
-                this.attribute_index / PEN_ATTRIBUTE_STRIDE
+                (end - start) / PEN_ATTRIBUTE_STRIDE
             );
 
             this.glVertexAttribDivisor(this.a_lineColor_loc, 0);
             this.glVertexAttribDivisor(this.a_lineThicknessAndLength_loc, 0);
             this.glVertexAttribDivisor(this.a_penPoints_loc, 0);
         } else {
-            gl.drawArrays(gl.TRIANGLES, 0, this.attribute_index / PEN_ATTRIBUTE_STRIDE);
+            gl.drawArrays(gl.TRIANGLES, 0, (end - start) / PEN_ATTRIBUTE_STRIDE);
         }
-
-        this.attribute_index = 0;
-        this._silhouetteDirty = true;
     }
 
     /**
@@ -482,6 +843,8 @@ class PenSkin extends Skin {
      * @param {object} event - The change event.
      */
     onNativeSizeChanged (event) {
+        this._drawWaiting();
+
         // tw: keep track of native size
         this._nativeSize = event.newSize;
         this._setCanvasSize([
@@ -489,6 +852,15 @@ class PenSkin extends Skin {
             event.newSize[1] * this.renderQuality
         ]);
         this.emitWasAltered();
+    }
+
+    /**
+     * Draw all lines and stamps that are waiting. Do this before using the layer or changing its size.
+     */
+    _drawWaiting () {
+        if (this._renderer._regionId === this._lineOnBufferDrawRegionId) {
+            this._renderer._doExitDrawRegion();
+        }
     }
 
     /**
@@ -532,12 +904,12 @@ class PenSkin extends Skin {
             }
         ];
 
-        if (this._framebuffer) {
+        if (this.framebufferInfo) {
             // tw: resize framebuffer info doesn't work here, so always make a new framebuffer
-            // twgl.resizeFramebufferInfo(gl, this._framebuffer, attachments, width, height);
-            this._framebuffer = twgl.createFramebufferInfo(gl, attachments, width, height);
+            // twgl.resizeFramebufferInfo(gl, this.framebufferInfo, attachments, width, height);
+            this.framebufferInfo = twgl.createFramebufferInfo(gl, attachments, width, height);
         } else {
-            this._framebuffer = twgl.createFramebufferInfo(gl, attachments, width, height);
+            this.framebufferInfo = twgl.createFramebufferInfo(gl, attachments, width, height);
         }
 
         gl.clearColor(0, 0, 0, 0);
@@ -551,7 +923,7 @@ class PenSkin extends Skin {
         this._silhouettePixels = new Uint8Array(Math.floor(width * height * 4));
         this._silhouetteImageData = new ImageData(width, height);
 
-        this._silhouetteDirty = true;
+        this.markLayerChanged();
     }
 
     // tw: sets the "quality" of the pen skin
@@ -559,6 +931,7 @@ class PenSkin extends Skin {
         if (this.renderQuality === quality) {
             return;
         }
+        this._drawWaiting();
         this.renderQuality = quality;
         this._setCanvasSize([Math.round(this._nativeSize[0] * quality), Math.round(this._nativeSize[1] * quality)]);
     }
@@ -568,6 +941,7 @@ class PenSkin extends Skin {
      * now before someone wants to use our silhouette.
      */
     updateSilhouette () {
+        this._drawWaiting();
         if (this._silhouetteDirty) {
             this._renderer.enterDrawRegion(this._usePenBufferDrawRegionId);
             // Sample the framebuffer's pixels into the silhouette instance
@@ -589,5 +963,10 @@ class PenSkin extends Skin {
 /** To find out whether an extension replaced them. */
 PenSkin.originalDrawLine = PenSkin.prototype.drawLine;
 PenSkin.originalDrawPoint = PenSkin.prototype.drawPoint;
+
+// Extensions can replace these. See canBatchStamp().
+const originalFlushLines = PenSkin.prototype._flushLines;
+const originalSVGTexture = SVGSkin.prototype.getTexture;
+const originalBitmapTexture = BitmapSkin.prototype.getTexture;
 
 module.exports = PenSkin;

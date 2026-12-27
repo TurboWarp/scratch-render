@@ -53,6 +53,13 @@ class Skin {
          * Whether this skin might include private information about the user.
          */
         this.private = false;
+
+        /**
+         * Used by {@link RenderWebGL#flushStampsOfSkin} to find out if there are stamps of this skin that haven't
+         * been drawn yet.
+         * @type {number}
+         */
+        this._stampGeneration = -1;
     }
 
     /**
@@ -149,6 +156,15 @@ class Skin {
         return this._uniforms;
     }
 
+    /**
+     * @param {number} scaleX - The horizontal scaling factor to be used.
+     * @param {number} scaleY - The vertical scaling factor to be used.
+     * @returns {boolean} true if {@link getTexture} would not have to create a texture for this scale.
+     */
+    hasTexture (scaleX, scaleY) {
+        return true;
+    }
+
     emitWasAltered () {
         this._renderer.skinWasAltered(this);
     }
@@ -168,6 +184,8 @@ class Skin {
     _setTexture (textureData) {
         const gl = this._renderer.gl;
 
+        this._renderer.flushStampsOfSkin(this);
+
         gl.bindTexture(gl.TEXTURE_2D, this._texture);
         // Premultiplied alpha is necessary for proper blending.
         // See http://www.realtimerendering.com/blog/gpus-prefer-premultiplication/
@@ -183,6 +201,8 @@ class Skin {
      * @fires Skin.event:WasAltered
      */
     setEmptyImageData () {
+        this._renderer.flushStampsOfSkin(this);
+
         // Free up the current reference to the _texture
         this._texture = null;
 

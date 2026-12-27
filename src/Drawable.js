@@ -177,6 +177,16 @@ class Drawable {
     }
 
     /**
+     * Tell the renderer that something changed. The frame stays the same if this drawable is hidden, which is common
+     * for sprites that only draw with the pen.
+     */
+    _setRendererDirty () {
+        if (this._visible) {
+            this._renderer.dirty = true;
+        }
+    }
+
+    /**
      * @returns {number} The ID for this Drawable.
      */
     get id () {
@@ -247,7 +257,7 @@ class Drawable {
                 position[0] = Math.round(x);
                 position[1] = Math.round(y);
             }
-            this._renderer.dirty = true;
+            this._setRendererDirty();
             this.setTransformDirty();
         }
     }
@@ -316,7 +326,7 @@ class Drawable {
     updateDirection (direction) {
         if (this._direction !== direction) {
             this._direction = direction;
-            this._renderer.dirty = true;
+            this._setRendererDirty();
             this._rotationTransformDirty = true;
             this.setTransformDirty();
             if (this.fenceReachListener !== null) {
@@ -334,7 +344,7 @@ class Drawable {
             this._scale[1] !== scale[1]) {
             this._scale[0] = scale[0];
             this._scale[1] = scale[1];
-            this._renderer.dirty = true;
+            this._setRendererDirty();
             this._rotationCenterDirty = true;
             this._skinScaleDirty = true;
             this.setTransformDirty();
@@ -360,7 +370,7 @@ class Drawable {
      * @param {number} rawValue A new effect value.
      */
     updateEffect (effectName, rawValue) {
-        this._renderer.dirty = true;
+        this._setRendererDirty();
         const effectInfo = ShaderManager.EFFECT_INFO[effectName];
         if (rawValue) {
             this.enabledEffects |= effectInfo.mask;
@@ -826,7 +836,7 @@ class Drawable {
      * Respond to an internal change in the current Skin.
      */
     _skinWasAltered () {
-        this._renderer.dirty = true;
+        this._setRendererDirty();
         this._rotationCenterDirty = true;
         this._skinScaleDirty = true;
         this.setConvexHullDirty();
