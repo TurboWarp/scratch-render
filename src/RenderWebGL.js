@@ -321,6 +321,12 @@ class RenderWebGL extends EventEmitter {
         this.dirty = true;
 
         /**
+         * A new number each time the size or rotation center of a skin might have changed. Text bubbles don't count.
+         * @type {number}
+         */
+        this.skinVersion = 1;
+
+        /**
          * Element that contains all overlays.
          * @type {HTMLElement}
          */
@@ -696,6 +702,8 @@ class RenderWebGL extends EventEmitter {
      * skin will be used
      */
     updateSVGSkin (skinId, svgData, rotationCenter) {
+        // The size of SVGs changes before their image is loaded.
+        this.skinVersion++;
         if (this._allSkins[skinId] instanceof SVGSkin) {
             this._allSkins[skinId].setSVG(svgData, rotationCenter);
             return;
@@ -729,6 +737,7 @@ class RenderWebGL extends EventEmitter {
         const oldSkin = this._allSkins[skinId];
         this.flushStampsOfSkin(oldSkin);
         this._allSkins[skinId] = newSkin;
+        this.skinVersion++;
 
         // Tell drawables to update
         for (const drawable of this._allDrawables) {
@@ -1064,6 +1073,7 @@ class RenderWebGL extends EventEmitter {
     skinWasAltered (skin) {
         this.flushStampsOfSkin(skin);
         // This is very hot function.
+        if (!(skin instanceof TextBubbleSkin)) this.skinVersion++;
         for (let i = 0; i < this._drawList.length; i++) {
             const drawableId = this._drawList[i];
             const drawable = this._allDrawables[drawableId];
@@ -2114,6 +2124,14 @@ class RenderWebGL extends EventEmitter {
         if (!this.dirty) {
             this.dirty = DIRTY_PEN;
         }
+    }
+
+    /**
+     * @param {Skin} skin
+     * @returns {boolean} true if fencing uses the skin's size and rotation center like normal.
+     */
+    hasNormalFenceBounds (skin) {
+        return Drawable.hasNormalFenceBounds(skin);
     }
 
     /**

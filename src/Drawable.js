@@ -296,7 +296,7 @@ class Drawable {
      * @returns {boolean} false if something is unusual, so that only getFencedPositionOfDrawable can fence it.
      */
     getFenceShape (result) {
-        if (!this._skin || this._skin.getFenceBounds !== originalGetFenceBounds) {
+        if (!this._skin || !Drawable.hasNormalFenceBounds(this._skin)) {
             return false;
         }
         if (this._transformDirty) {
@@ -842,6 +842,14 @@ class Drawable {
         this.setConvexHullDirty();
         this.setTransformDirty();
         this._fenceReachChanged();
+    }
+
+    /**
+     * @param {Skin} skin
+     * @returns {boolean} true if getFenceBounds is the same as getAABB.
+     */
+    static hasNormalFenceBounds (skin) {
+        return skin.getFenceBounds === originalGetFenceBounds;
     }
 
     /**
