@@ -2,6 +2,7 @@ const twgl = require('twgl.js');
 
 const BitmapSkin = require('./BitmapSkin');
 const Drawable = require('./Drawable');
+const EffectTransform = require('./EffectTransform');
 const PenSkin = require('./PenSkin');
 const Rectangle = require('./Rectangle');
 const ShaderManager = require('./ShaderManager');
@@ -155,6 +156,7 @@ const AMBIGUOUS = 0xffff;
 
 const __point = twgl.v3.create();
 const __color = new Uint8ClampedArray(4);
+const __blended = new Uint8ClampedArray(4);
 
 /**
  * Two colors have the same code if colorMatches() in RenderWebGL is true for them.
@@ -204,6 +206,8 @@ class Shape {
         this.minY = 0.5;
         this.maxY = 0.5;
         this.hasHull = false;
+        /** The width and height of the bounds are never larger, wherever the drawable is. */
+        this.size = 0;
         // Half the size of the bounds without using the convex hull
         this.halfWidth = 0.5;
         this.halfHeight = 0.5;
@@ -226,6 +230,8 @@ class Shape {
         this.reach = Infinity;
         /** The colors of the silhouette are what sampleColor4b() returns, apart from multiplying with alpha. */
         this.hasPlainColors = false;
+        /** The colors of the silhouette are already multiplied with alpha. */
+        this.isPremultiplied = false;
 
         // See wasAsked()
         this.askedVersion = -1;
@@ -303,6 +309,8 @@ class Shape {
         this.i1 = Math.fround(scale * -m1);
         this.i4 = Math.fround(scale * -m4);
         this.i5 = Math.fround(scale * m0);
+        // The bounds are moved to integers.
+        this.size = Math.ceil(Math.max(this.maxX - this.minX, this.maxY - this.minY)) + 2;
         // Multiplying with 0 makes NaN if one of them is infinite or NaN.
         this.isUsual = (
             (this.halfWidth + this.halfHeight) * 0 === 0 &&
@@ -374,6 +382,7 @@ class Shape {
             this.hasPlainColors = (
                 this.isSimple && (drawable.enabledEffects & MASKED_EFFECTS) === 0 && !(skin instanceof PenSkin)
             );
+            this.isPremultiplied = skin instanceof PenSkin;
             if (this.isSimple) {
                 this.data = silhouette._colorData;
                 this.width = silhouette._width;
@@ -595,6 +604,11 @@ class Scene {
         this._shapes = [];
         /** @type {boolean[]} Whether Shape#prepare was called */
         this._arePrepared = [];
+        /**
+         * this.codes is only right for drawables whose bounds aren't larger than this in any direction. They can't touch
+         * others that are further away from a pixel.
+         */
+        this._maxSize = 0;
         /** Code of the color where nothing is + 1 */
         this._backgroundCode = 0;
 
@@ -690,7 +704,10 @@ class Scene {
         }
         drawables.length = count;
         this.layers.length = count;
-        if (!isSame || count !== oldCount || this.isUnknown) this._forgetAll();
+        if (!isSame || count !== oldCount || this.isUnknown) {
+            this._forgetAll();
+            this._maxSize = 0;
+        }
 
         // Drawing lines counted as a change
         this._changes = this.isUnknown ? -1 : renderer.changes - ownChanges;
@@ -811,6 +828,31 @@ class Scene {
     }
 
     /**
+     * Call this before using this.codes for another drawable.
+     * @param {number} size Largest width or height of its bounds
+     */
+    allowSize (size) {
+        if (size <= this._maxSize) return;
+        this._maxSize = Math.max(4, 2 ** Math.ceil(Math.log2(size)));
+        this._forgetAll();
+    }
+
+    /**
+     * @param {number} index
+     * @param {number} x
+     * @param {number} y
+     * @returns {boolean} true if the asking drawable can't be touching this one while it has a pixel there
+     */
+    _isFar (index, x, y) {
+        const {bounds, _maxSize: size} = this;
+        const start = index * 4;
+        return (
+            x < bounds[start] - size || x > bounds[start + 1] + size ||
+            y < bounds[start + 2] - size || y > bounds[start + 3] + size
+        );
+    }
+
+    /**
      * Prepare for using this.codes.
      * @param {Rectangle} bounds
      * @returns {boolean} false if some of these pixels have no place there
@@ -827,7 +869,7 @@ class Scene {
     }
 
     /**
-     * Usually nothing is transparent, so only one drawable matters.
+     * Same as RenderWebGL#sampleColor4b with all drawables whose bounds contain the pixel.
      * @param {number} x
      * @param {number} y
      * @returns {number} Code of the color there + 1, or UNKNOWN if it's more complicated
@@ -835,33 +877,65 @@ class Scene {
     _sampleQuickly (x, y) {
         const {drawables, bounds, _outerBounds: outer, _shapes: shapes, _arePrepared: arePrepared} = this;
         const count = drawables.length;
+        // The rounding of these arrays matters.
+        const result = __blended;
+        const color = __color;
+        let blendAlpha = 1;
         for (let i = 0; i < count; i++) {
             const start = i * 4;
             if (x < outer[start] || x > outer[start + 1] || y < outer[start + 2] || y > outer[start + 3]) continue;
             if (drawables[i] === this.excluded) continue;
             if (
                 x < bounds[start] || x > bounds[start + 1] || y < bounds[start + 2] || y > bounds[start + 3]
-            ) return UNKNOWN;
+            ) {
+                if (this._isFar(i, x, y)) continue;
+                return UNKNOWN;
+            }
             const shape = shapes[i];
             if (!arePrepared[i]) {
                 shape.updateMatrix();
                 shape.prepare();
                 arePrepared[i] = true;
             }
-            if (!shape.isSimple || shape.drawable.enabledEffects !== 0) return UNKNOWN;
+            if (!shape.isSimple) return UNKNOWN;
             const at = shape.getPixel(x, y);
             if (at === -1) continue;
-            const {data} = shape;
+            const {data, drawable, isPremultiplied} = shape;
             const alpha = data[at + 3];
-            if (alpha === 255) {
+            if (alpha === 0 && !isPremultiplied) continue;
+            const {enabledEffects} = drawable;
+            if (blendAlpha === 1 && alpha === 255 && enabledEffects === 0) {
+                // Usually nothing is transparent, so only one drawable matters.
                 return (
                     ((data[at] & 0b11111000) << 6) | ((data[at + 1] & 0b11111000) << 1) | (data[at + 2] >> 4)
                 ) + 1;
             }
-            // The colors matter for the pen layer because they are premultiplied.
-            if (alpha !== 0 || data[at] !== 0 || data[at + 1] !== 0 || data[at + 2] !== 0) return UNKNOWN;
+            if (blendAlpha === 1) {
+                result[0] = 0;
+                result[1] = 0;
+                result[2] = 0;
+            }
+            // See getColor4b() in Silhouette
+            const factor = isPremultiplied ? 1 : alpha / 255;
+            color[0] = data[at] * factor;
+            color[1] = data[at + 1] * factor;
+            color[2] = data[at + 2] * factor;
+            color[3] = alpha;
+            if (enabledEffects !== 0) EffectTransform.transformColor(drawable, color);
+            result[0] += color[0] * blendAlpha;
+            result[1] += color[1] * blendAlpha;
+            result[2] += color[2] * blendAlpha;
+            blendAlpha *= 1 - (color[3] / 255);
+            if (blendAlpha === 0) return colorCode(result) + 1;
+            // So that it isn't mistaken for the first one. Nothing visible was added.
+            if (blendAlpha === 1 && (color[0] !== 0 || color[1] !== 0 || color[2] !== 0)) return UNKNOWN;
         }
-        return this._backgroundCode;
+        if (blendAlpha === 1) return this._backgroundCode;
+        const background = this._renderer._backgroundColor4f;
+        result[0] += 255 * background[0] * blendAlpha;
+        result[1] += 255 * background[1] * blendAlpha;
+        result[2] += 255 * background[2] * blendAlpha;
+        return colorCode(result) + 1;
     }
 
     /**
@@ -896,7 +970,7 @@ class Scene {
                 x >= bounds[start] && x <= bounds[start + 1] && y >= bounds[start + 2] && y <= bounds[start + 3]
             ) {
                 layers[count++] = this.layers[i];
-            } else {
+            } else if (!this._isFar(i, x, y)) {
                 // The slow functions only see this if the asking drawable intersects with the bounds.
                 const color = Drawable.sampleColor4b(__point, drawable, __color);
                 if (color[0] !== 0 || color[1] !== 0 || color[2] !== 0 || color[3] !== 0) return AMBIGUOUS;
@@ -1170,6 +1244,7 @@ class TouchingQueries {
 
             const maxPixels = renderer._getMaxPixelsForCPU();
             const own = this._ownBounds;
+            scene.allowSize(shape.isUsual ? shape.size : Infinity);
             const {width: ownWidth, height: ownHeight} = own;
             if (
                 (ownWidth + 1) * (ownHeight + 1) <= SMALL_AREA &&
@@ -1483,6 +1558,7 @@ class TouchingQueries {
             shape.prepare();
             const scene = this._scene;
             scene.update(drawable);
+            scene.allowSize(shape.isUsual ? shape.size : Infinity);
             const canRemember = scene.use(bounds);
             const {codes, width} = scene;
             let {x} = answers;
