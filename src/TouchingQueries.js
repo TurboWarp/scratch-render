@@ -456,6 +456,17 @@ const prepareCandidate = drawable => {
 };
 
 /**
+ * The pixelate effect needs the size of the skin, and the way it gets that also makes a texture with the skin's normal
+ * size. If all others are smaller, that is a better silhouette. So the first pixel with this effect that something looks
+ * at has an effect on later questions. Not looking at a pixel wouldn't be the same as before.
+ * @param {Drawable} drawable
+ * @returns {boolean}
+ */
+const canChangeSilhouette = drawable => (
+    (drawable.enabledEffects & ShaderManager.EFFECT_INFO.pixelate.mask) !== 0 && !drawable.skin.hasTexture(100, 100)
+);
+
+/**
  * Update the properties of a drawable for when others touch it.
  * @param {Drawable} candidate
  */
@@ -463,7 +474,7 @@ const updateCandidate = candidate => {
     const {skin} = candidate;
     if (!skin || skin instanceof TextBubbleSkin) {
         candidate.touchingKind = KIND_IGNORED;
-    } else if (isKnownSkin(skin)) {
+    } else if (isKnownSkin(skin) && !canChangeSilhouette(candidate)) {
         candidate.touchingKind = KIND_KNOWN;
         // This can make a larger silhouette. The slow functions also do that for all visible drawables.
         if (!(skin instanceof PenSkin)) skin.getTexture(candidate._scale);
@@ -516,8 +527,6 @@ class Scene {
         this._shapes = [];
         /** @type {boolean[]} Whether Shape#prepare was called */
         this._arePrepared = [];
-        /** Getting colors has no effect on anything else. */
-        this.canLookAhead = true;
         /** Code of the color where nothing is + 1 */
         this._backgroundCode = 0;
 
@@ -559,7 +568,6 @@ class Scene {
         this.isUnknown = false;
         this._updateStage();
 
-        this.canLookAhead = true;
         const oldExcluded = this.excluded;
         this.excluded = excluded;
         const {drawables} = this;
@@ -582,10 +590,6 @@ class Scene {
                 if (!this._allowPrivateSkinAccess && candidate.skin.private) continue;
                 // Draws waiting lines, and gets the pixels if they are different now.
                 if (candidate.skin instanceof PenSkin) prepareCandidate(candidate);
-                // The first pixel with this effect can make a larger silhouette.
-                if ((candidate.enabledEffects & ShaderManager.EFFECT_INFO.pixelate.mask) !== 0) {
-                    this.canLookAhead = false;
-                }
             }
 
             const isOld = count < oldCount && drawables[count] === candidate;
@@ -1058,6 +1062,7 @@ class TouchingQueries {
         if (answers === null) {
             const shape = this._getOwnShape(drawable);
             if (shape === null) return false;
+            if (canChangeSilhouette(drawable)) return null;
             const scene = this._scene;
             scene.update(drawable);
             if (scene.isUnknown) return null;
@@ -1242,7 +1247,7 @@ class TouchingQueries {
         }
         const scene = this._scene;
         const area = (right - left + 1) * (top - bottom + 1);
-        if (!scene.canLookAhead || area > MAX_LOOK_AHEAD_AREA) return;
+        if (area > MAX_LOOK_AHEAD_AREA) return;
         this._steps = Math.min(this._steps * 2, MAX_LOOK_AHEAD);
 
         const {codes, width, height} = scene;
@@ -1503,6 +1508,7 @@ class TouchingQueries {
         if (!drawable._visible) return false;
         const shape = this._getOwnShape(drawable);
         if (shape === null) return false;
+        if (canChangeSilhouette(drawable)) return null;
 
         const others = this._otherShapes;
         const own = this._ownBounds;
