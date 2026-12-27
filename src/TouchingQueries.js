@@ -1100,6 +1100,19 @@ class TouchingQueries {
     }
 
     /**
+     * Same as Drawable#getFastBounds
+     * @param {Drawable} drawable
+     * @returns {Rectangle} A new one
+     */
+    getBounds (drawable) {
+        const shape = getShape(drawable);
+        shape.updateMatrix();
+        const result = new Rectangle();
+        shape.getBounds(result);
+        return result;
+    }
+
+    /**
      * Same as RenderWebGL#_isTouchingDrawablesSlow
      * @param {number} drawableID
      * @param {Array<number>} candidateIDs

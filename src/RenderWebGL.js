@@ -332,6 +332,12 @@ class RenderWebGL extends EventEmitter {
         this.skinVersion = 1;
 
         /**
+         * Size of the canvas on the page, see _getClientSize()
+         * @type {Array<number>|null}
+         */
+        this._clientSize = null;
+
+        /**
          * Element that contains all overlays.
          * @type {HTMLElement}
          */
@@ -474,6 +480,7 @@ class RenderWebGL extends EventEmitter {
      * @param {int} pixelsTall The desired height in device-independent pixels.
      */
     resize (pixelsWide, pixelsTall) {
+        this._clientSize = null;
         const {canvas} = this._gl;
         const pixelRatio = window.devicePixelRatio || 1;
         const newWidth = Math.round(pixelsWide * pixelRatio);
@@ -1217,7 +1224,7 @@ class RenderWebGL extends EventEmitter {
             const points = this._getConvexHullPointsForDrawable(drawableID);
             drawable.setConvexHullPoints(points);
         }
-        const bounds = drawable.getFastBounds();
+        const bounds = this._touchingQueries.getBounds(drawable);
         // In debug mode, draw the bounds.
         if (this._debugCanvas) {
             const gl = this._gl;
@@ -1571,6 +1578,23 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * Get the size of the canvas on the page. Browsers need a while to find that out, and scripts can ask thousands of
+     * times whether something touches the mouse. It can't change until the code that is currently running ends.
+     * @returns {Array<number>} width and height
+     * @private
+     */
+    _getClientSize () {
+        if (this._clientSize === null) {
+            const {canvas} = this._gl;
+            this._clientSize = [canvas.clientWidth, canvas.clientHeight];
+            Promise.resolve().then(() => {
+                this._clientSize = null;
+            });
+        }
+        return this._clientSize;
+    }
+
+    /**
      * Convert a client based x/y position on the canvas to a Scratch 3 world space
      * Rectangle.  This creates recangles with a radius to cover selecting multiple
      * scratch pixels with touch / small render areas.
@@ -1583,10 +1607,9 @@ class RenderWebGL extends EventEmitter {
      *                      left <= right.
      */
     clientSpaceToScratchBounds (centerX, centerY, width = 1, height = 1) {
-        const gl = this._gl;
-
-        const clientToScratchX = this._nativeSize[0] / gl.canvas.clientWidth;
-        const clientToScratchY = this._nativeSize[1] / gl.canvas.clientHeight;
+        const [clientWidth, clientHeight] = this._getClientSize();
+        const clientToScratchX = this._nativeSize[0] / clientWidth;
+        const clientToScratchY = this._nativeSize[1] / clientHeight;
 
         width *= clientToScratchX;
         height *= clientToScratchY;

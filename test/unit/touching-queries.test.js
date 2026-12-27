@@ -290,6 +290,12 @@ test('same answers as the slow functions', () => {
         }
         for (let step = 0; step < 150; step++) {
             for (let i = int(3); i > 0; i--) both(randomChange(int));
+            for (let i = 0; i < slow._allDrawables.length; i++) {
+                assert.deepEqual(
+                    {...quick._touchingQueries.getBounds(quick._allDrawables[i])},
+                    {...slow._allDrawables[i].getFastBounds()}
+                );
+            }
             // Ask about the same drawable again and again
             const questions = [];
             for (let i = 1 + int(3); i > 0; i--) questions.push(randomQuestion(int));
