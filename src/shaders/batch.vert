@@ -9,16 +9,22 @@ layout(location = 0) in vec2 a_position;
 layout(location = 1) in vec4 a_shape;
 layout(location = 2) in vec4 a_info;
 layout(location = 3) in vec4 a_look;
+layout(location = 4) in vec4 a_distortion;
+layout(location = 5) in vec2 a_skinSize;
 
 out vec2 v_texCoord;
 flat out vec4 v_info;
 flat out vec4 v_look;
+flat out vec4 v_distortion;
+flat out vec2 v_skinSize;
 
 const float epsilon = 1e-3;
 
 void main() {
 	v_info = a_info;
 	v_look = a_look;
+	v_distortion = a_distortion;
+	v_skinSize = a_skinSize;
 
 	if (a_info.w < 0.0) {
 		// See DRAW_MODE_line in sprite.vert for explanations.

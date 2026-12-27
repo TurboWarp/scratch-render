@@ -6,6 +6,8 @@ uniform sampler2D u_skins[SKIN_COUNT];
 in vec2 v_texCoord;
 flat in vec4 v_info;
 flat in vec4 v_look;
+flat in vec4 v_distortion;
+flat in vec2 v_skinSize;
 
 out vec4 fragColor;
 
@@ -40,6 +42,46 @@ vec3 convertHSV2RGB(vec3 hsv)
 	float c = hsv.z * hsv.y;
 	return rgb * c + hsv.z - c;
 }
+// Effects that change where the skin is read. Bits of EFFECT_FISHEYE and so on.
+const vec2 kCenter = vec2(0.5, 0.5);
+
+vec2 distort(int effects, vec2 texcoord0)
+{
+	if ((effects & 32) != 0) {
+		texcoord0 = fract(v_distortion.w * texcoord0);
+	}
+
+	if ((effects & 16) != 0) {
+		vec2 pixelTexelSize = v_skinSize / v_distortion.z;
+		texcoord0 = (floor(texcoord0 * pixelTexelSize) + kCenter) / pixelTexelSize;
+	}
+
+	if ((effects & 8) != 0) {
+		const float kRadius = 0.5;
+		vec2 offset = texcoord0 - kCenter;
+		float offsetMagnitude = length(offset);
+		float whirlFactor = max(1.0 - (offsetMagnitude / kRadius), 0.0);
+		float whirlActual = v_distortion.y * whirlFactor * whirlFactor;
+		float sinWhirl = sin(whirlActual);
+		float cosWhirl = cos(whirlActual);
+		mat2 rotationMatrix = mat2(
+			cosWhirl, -sinWhirl,
+			sinWhirl, cosWhirl
+		);
+		texcoord0 = rotationMatrix * offset + kCenter;
+	}
+
+	if ((effects & 4) != 0) {
+		vec2 vec = (texcoord0 - kCenter) / kCenter;
+		float vecLength = length(vec);
+		float r = pow(min(vecLength, 1.0), v_distortion.x) * max(1.0, vecLength);
+		vec2 unit = vec / vecLength;
+		texcoord0 = kCenter + r * unit * kCenter;
+	}
+
+	return texcoord0;
+}
+
 // textureLod() instead of texture(): derivatives do not exist inside of branches, so with texture() some drivers
 // read all of the textures for every pixel. There are no mipmaps, so the result is the same.
 vec4 readSkin(int slot, vec2 texCoord)
@@ -61,7 +103,11 @@ void main()
 	}
 
 	int effects = int(v_info.w);
-	fragColor = readSkin(int(v_info.z), v_texCoord);
+	vec2 texCoord = v_texCoord;
+	if (effects > 3) {
+		texCoord = distort(effects, texCoord);
+	}
+	fragColor = readSkin(int(v_info.z), texCoord);
 
 	// Bits of EFFECT_COLOR and EFFECT_BRIGHTNESS
 	if ((effects & 3) != 0) {

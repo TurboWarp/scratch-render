@@ -7,6 +7,11 @@ const {STAMP_BYTES, FIELDS} = StampBuffer;
 const COLOR_MASK = ShaderManager.EFFECT_INFO.color.mask;
 const BRIGHTNESS_MASK = ShaderManager.EFFECT_INFO.brightness.mask;
 const GHOST_MASK = ShaderManager.EFFECT_INFO.ghost.mask;
+const FISHEYE_MASK = ShaderManager.EFFECT_INFO.fisheye.mask;
+const WHIRL_MASK = ShaderManager.EFFECT_INFO.whirl.mask;
+const PIXELATE_MASK = ShaderManager.EFFECT_INFO.pixelate.mask;
+const MOSAIC_MASK = ShaderManager.EFFECT_INFO.mosaic.mask;
+const SHAPE_MASK = FISHEYE_MASK | WHIRL_MASK | PIXELATE_MASK | MOSAIC_MASK;
 
 /**
  * Each sprite or pen line is one instance with 3 attributes of 4 floats:
@@ -18,9 +23,33 @@ const INSTANCE_FLOATS = 12;
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const MAX_INSTANCES = 16384;
 
+/**
+ * Effects that change shapes are rare, so they have a buffer of their own which is only used if something needs it:
+ * - a_distortion: fisheye, whirl, pixelate, mosaic
+ * - a_skinSize: width and height of the skin
+ * Only instances that have one of these effects have valid values.
+ */
+const DISTORTION_FLOATS = 6;
+const DISTORTION_BYTES = DISTORTION_FLOATS * 4;
+
 /** Effects in a_info. The shader has the same numbers. */
 const EFFECT_COLOR = 1;
 const EFFECT_BRIGHTNESS = 2;
+const EFFECT_FISHEYE = 4;
+const EFFECT_WHIRL = 8;
+const EFFECT_PIXELATE = 16;
+const EFFECT_MOSAIC = 32;
+
+/**
+ * @param {number} effects Bitmask of ShaderManager.EFFECT_INFO with at least one effect that changes the shape
+ * @returns {number} Bitmask of EFFECT_*
+ */
+const getDistortionBits = effects => (
+    ((effects & FISHEYE_MASK) === 0 ? 0 : EFFECT_FISHEYE) |
+    ((effects & WHIRL_MASK) === 0 ? 0 : EFFECT_WHIRL) |
+    ((effects & PIXELATE_MASK) === 0 ? 0 : EFFECT_PIXELATE) |
+    ((effects & MOSAIC_MASK) === 0 ? 0 : EFFECT_MOSAIC)
+);
 
 /** Number of floats per line in PenSkin#attribute_data. */
 const LINE_FLOATS = 10;
@@ -80,6 +109,9 @@ class SpriteBatcher {
 
         this._instances = new Float32Array(MAX_INSTANCES * INSTANCE_FLOATS);
         this._instanceCount = 0;
+        /** Same order as _instances. Created when it is needed. */
+        this._distortions = null;
+        this._hasDistortions = false;
 
         /**
          * What has to be drawn, in order. For sprites: index of the first instance and number of instances.
@@ -105,6 +137,7 @@ class SpriteBatcher {
         this._vao = gl.createVertexArray();
         this._quadBuffer = gl.createBuffer();
         this._instanceBuffer = gl.createBuffer();
+        this._distortionBuffer = gl.createBuffer();
         gl.bindVertexArray(this._vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this._quadBuffer);
         // Same corners in the same order as RenderWebGL#_createGeometry, so that pixels on the diagonal are the same.
@@ -122,6 +155,9 @@ class SpriteBatcher {
             gl.enableVertexAttribArray(i);
             gl.vertexAttribDivisor(i, 1);
         }
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._distortionBuffer);
+        gl.vertexAttribDivisor(4, 1);
+        gl.vertexAttribDivisor(5, 1);
         gl.bindVertexArray(null);
 
         // The same texture can be needed with and without smoothing. Samplers also leave the parameters of the
@@ -273,11 +309,46 @@ class SpriteBatcher {
             instances[index + 8] = color;
             instances[index + 9] = brightness;
             instances[index + 10] = ghost;
+
+            if ((effects & SHAPE_MASK) !== 0) {
+                instances[index + 7] += getDistortionBits(effects);
+                this._setDistortion(
+                    f32[word + FIELDS.FISHEYE],
+                    f32[word + FIELDS.WHIRL],
+                    f32[word + FIELDS.PIXELATE],
+                    f32[word + FIELDS.MOSAIC],
+                    size
+                );
+            }
         }
 
         if (linesDone !== linesEnd) {
             this.addLines(lines, linesDone, linesEnd, flush);
         }
+    }
+
+    /**
+     * Add effects that change the shape to the last instance.
+     * @param {number} fisheye As in Drawable#_uniforms, like the others
+     * @param {number} whirl See above
+     * @param {number} pixelate See above
+     * @param {number} mosaic See above
+     * @param {Array<number>} size Size of the skin
+     * @private
+     */
+    _setDistortion (fisheye, whirl, pixelate, mosaic, size) {
+        if (this._distortions === null) {
+            this._distortions = new Float32Array(MAX_INSTANCES * DISTORTION_FLOATS);
+        }
+        this._hasDistortions = true;
+        const distortions = this._distortions;
+        const index = (this._instanceCount - 1) * DISTORTION_FLOATS;
+        distortions[index] = fisheye;
+        distortions[index + 1] = whirl;
+        distortions[index + 2] = pixelate;
+        distortions[index + 3] = mosaic;
+        distortions[index + 4] = size[0];
+        distortions[index + 5] = size[1];
     }
 
     /**
@@ -324,6 +395,17 @@ class SpriteBatcher {
         instances[index + 8] = uniforms.u_color;
         instances[index + 9] = uniforms.u_brightness;
         instances[index + 10] = ghost;
+
+        if ((effects & SHAPE_MASK) !== 0) {
+            instances[index + 7] += getDistortionBits(effects);
+            this._setDistortion(
+                uniforms.u_fisheye,
+                uniforms.u_whirl,
+                uniforms.u_pixelate,
+                uniforms.u_mosaic,
+                drawable.skin.size
+            );
+        }
     }
 
     /**
@@ -441,6 +523,7 @@ class SpriteBatcher {
      */
     clear () {
         this._instanceCount = 0;
+        this._hasDistortions = false;
         this._drawCount = 0;
         // Don't keep textures alive.
         this._bindTextures.fill(null, 0, this._bindCount);
@@ -476,6 +559,16 @@ class SpriteBatcher {
                 0,
                 this._instanceCount * INSTANCE_FLOATS
             );
+            if (this._hasDistortions) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, this._distortionBuffer);
+                gl.bufferData(
+                    gl.ARRAY_BUFFER,
+                    this._distortions,
+                    gl.STREAM_DRAW,
+                    0,
+                    this._instanceCount * DISTORTION_FLOATS
+                );
+            }
         }
 
         let ready = false;
@@ -500,6 +593,13 @@ class SpriteBatcher {
                 gl.activeTexture(gl.TEXTURE0 + unit);
                 gl.bindTexture(gl.TEXTURE_2D, this._bindTextures[bind]);
                 gl.bindSampler(unit, this._bindNearest[bind] ? this._nearestSampler : this._linearSampler);
+            }
+            if (this._hasDistortions) {
+                const distortionOffset = start * DISTORTION_BYTES;
+                gl.bindBuffer(gl.ARRAY_BUFFER, this._distortionBuffer);
+                gl.vertexAttribPointer(4, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset);
+                gl.vertexAttribPointer(5, 2, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 16);
+                gl.bindBuffer(gl.ARRAY_BUFFER, this._instanceBuffer);
             }
             const offset = start * INSTANCE_BYTES;
             gl.vertexAttribPointer(1, 4, gl.FLOAT, false, INSTANCE_BYTES, offset);
@@ -541,6 +641,13 @@ class SpriteBatcher {
             this._unitMapCount = units;
         }
         gl.bindVertexArray(this._vao);
+        for (let i = 4; i <= 5; i++) {
+            if (this._hasDistortions) {
+                gl.enableVertexAttribArray(i);
+            } else {
+                gl.disableVertexAttribArray(i);
+            }
+        }
         // Drawing lines or creating a texture could have changed this.
         gl.bindBuffer(gl.ARRAY_BUFFER, this._instanceBuffer);
         if (this._provokingVertex) {

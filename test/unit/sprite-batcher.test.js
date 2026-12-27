@@ -90,6 +90,28 @@ test('effects', () => {
     ]);
 });
 
+test('effects that change shapes', () => {
+    const {stamps, createDrawable, add, getInstance, batcher} = setup();
+    const drawable = createDrawable([10, 20], [5, 5]);
+    stamps.add(drawable, 0);
+    drawable.updateEffect('whirl', 180);
+    drawable.updateEffect('ghost', 50);
+    stamps.add(drawable, 0);
+    drawable.updateEffect('fisheye', 50);
+    drawable.updateEffect('pixelate', 20);
+    drawable.updateEffect('mosaic', 30);
+    drawable.updateEffect('color', 50);
+    stamps.add(drawable, 0);
+    add();
+    batcher.addDrawable(drawable, {}, false, () => {});
+    assert.deepEqual([0, 1, 2, 3].map(i => getInstance(i)[7]), [0, 8, 61, 61]);
+    const getDistortion = i => Array.from(batcher._distortions.subarray(i * 6, (i + 1) * 6));
+    const pi = Math.fround(Math.PI);
+    assert.deepEqual(getDistortion(1), [1, -pi, 0, 1, 10, 20]);
+    assert.deepEqual(getDistortion(2), [1.5, -pi, 2, 4, 10, 20]);
+    assert.deepEqual(getDistortion(3), getDistortion(2));
+});
+
 test('skips stamps outside of the stage and with invalid positions', () => {
     const {stamps, createDrawable, add, batcher} = setup();
     const drawable = createDrawable([10, 10], [5, 5]);
