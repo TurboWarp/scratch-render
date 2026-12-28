@@ -63,6 +63,9 @@ void main() {
 			v_texCoord.y < 0.5 ? a_part.y : a_part.w
 		);
 		position = vec2(0.5 - v_texCoord.x, v_texCoord.y - 0.5);
+		if ((int(a_info.w) & 256) != 0) { // EFFECT_PART_TEXTURE
+			v_texCoord = (v_texCoord - a_distortion.xy) * a_distortion.zw;
+		}
 	}
 
 	mat4 modelMatrix = mat4(

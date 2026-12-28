@@ -114,6 +114,10 @@ class Silhouette {
          */
         this._height = 0;
 
+        /**
+         * Where to read the image data when something needs it, or a function that returns that.
+         * @type {HTMLCanvasElement|HTMLImageElement|(function(): HTMLCanvasElement)|null}
+         */
         this._lazyData = null;
 
         /**
@@ -181,11 +185,33 @@ class Silhouette {
         delete this.colorAtLinear;
     }
 
+    /**
+     * Same as {@link update}, but the image is only drawn when something needs it.
+     * @param {number} width Width of the image, at least 1
+     * @param {number} height Height of the image, at least 1
+     * @param {function(): HTMLCanvasElement} draw Draws the image
+     */
+    updateLater (width, height, draw) {
+        this.update({width, height});
+        this._lazyData = draw;
+    }
+
+    /**
+     * Draw the image of {@link updateLater}, if that hasn't happened yet. Call this before something that it needs
+     * changes.
+     */
+    drawNow () {
+        if (typeof this._lazyData === 'function') {
+            this._lazyData = this._lazyData();
+        }
+    }
+
     unlazy () {
         if (!this._lazyData) {
             return;
         }
 
+        this.drawNow();
         const width = this._lazyData.width;
         const height = this._lazyData.height;
         if (width && height) {

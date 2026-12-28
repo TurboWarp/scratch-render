@@ -5,6 +5,16 @@ const Silhouette = require('./Silhouette');
 
 const REQUESTS_BEFORE_VISIBLE_BOX = 8;
 
+/**
+ * A texture with a part of a skin. "Pixels" are the ones of the texture with the whole skin.
+ * @typedef {object} TexturePart
+ * @property {WebGLTexture} texture The texture
+ * @property {number} left Texture coordinate of the left side in the texture with the whole skin
+ * @property {number} top Texture coordinate of the top side in the texture with the whole skin
+ * @property {number} scaleX Width of the whole skin divided by the width of the part
+ * @property {number} scaleY Height of the whole skin divided by the height of the part
+ */
+
 class Skin {
     /**
      * Create a Skin, which stores and/or generates textures for use in rendering.
@@ -68,6 +78,9 @@ class Skin {
          * @type {Float32Array|null}
          */
         this._visibleBox = null;
+
+        /** true if {@link getTexturePart} might not return null. */
+        this.hasTextureParts = false;
 
         /** How often {@link getVisibleBox} was called. */
         this._visibleBoxRequests = 0;
@@ -175,9 +188,29 @@ class Skin {
     }
 
     /**
+     * Get a texture that only has the visible part of this skin. This does not work for effects that change the shape.
+     * @param {Array<number>} scale - The scaling factors to be used.
+     * @returns {TexturePart|null} The texture, or null if {@link getTexture} has to be used.
+     */
+    getTexturePart (scale) {
+        return null;
+    }
+
+    /**
+     * Create the texture that is needed for this scale, if it doesn't exist.
+     * @param {Array<number>} scale - The scaling factors to be used.
+     * @param {boolean} canUsePart - true if the result of {@link getTexturePart} can be used
+     */
+    prepareTexture (scale, canUsePart) {
+        if (!canUsePart || this.getTexturePart(scale) === null) {
+            this.getTexture(scale);
+        }
+    }
+
+    /**
      * @param {number} scaleX - The horizontal scaling factor to be used.
      * @param {number} scaleY - The vertical scaling factor to be used.
-     * @returns {boolean} true if {@link getTexture} would not have to create a texture for this scale.
+     * @returns {boolean} true if this scale already has a texture, from {@link getTexture} or {@link getTexturePart}.
      */
     hasTexture (scaleX, scaleY) {
         return true;

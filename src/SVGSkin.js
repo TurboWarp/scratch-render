@@ -14,6 +14,15 @@ const {getBoxOfImage} = require('./VisibleBox');
 const INDEX_OFFSET = 8;
 
 /**
+ * If a texture would have at least this many pixels, it is worth to find out if only a part of them is visible. Some
+ * animations and 3D engines have a lot of large costumes that are mostly empty.
+ */
+const MINIMUM_PIXELS_FOR_PART = 1024 * 1024;
+
+/** Only use a part if it has at most this much of the pixels. */
+const MAXIMUM_PART = 0.5;
+
+/**
  * Shared by all skins, to draw something without overwriting the silhouette's image on the skin's own canvas.
  * @type {CanvasRenderingContext2D|null}
  */
@@ -47,6 +56,12 @@ class SVGSkin extends Skin {
 
         /** @type {Array<WebGLTexture>} */
         this._scaledMIPs = [];
+
+        /**
+         * Like _scaledMIPs, but with only the visible part. null if that is not worth it.
+         * @type {Array<import('./Skin').TexturePart|null>}
+         */
+        this._parts = [];
 
         /** @type {number} */
         this._largestMIPScale = 0;
@@ -123,48 +138,100 @@ class SVGSkin extends Skin {
         const canvas = context.canvas;
 
         const [width, height] = this._size;
-        canvas.width = width * scale;
-        canvas.height = height * scale;
-        if (
-            canvas.width <= 0 ||
-            canvas.height <= 0 ||
-            // Even if the canvas at the current scale has a nonzero size, the image's dimensions are floored
-            // pre-scaling; e.g. if an image has a width of 0.4 and is being rendered at 3x scale, the canvas will have
-            // a width of 1, but the image's width will be rounded down to 0 on some browsers (Firefox) prior to being
-            // drawn at that scale, resulting in an IndexSizeError if we attempt to draw it.
-            this._svgImage.naturalWidth <= 0 ||
-            this._svgImage.naturalHeight <= 0
-        ) return super.getTexture();
-        context.clearRect(0, 0, canvas.width, canvas.height);
-        context.setTransform(scale, 0, 0, scale, 0, 0);
-        context.drawImage(this._svgImage, 0, 0);
+        if (!this._canDraw(scale)) return super.getTexture();
+        this._drawImage(context, scale, 0, 0, Math.floor(width * scale), Math.floor(height * scale));
 
-        // TW: Reading image data from <canvas> is very slow and causes animations to stutter,
-        // so we just use the canvas directly instead.
-        const textureData = canvas;
-
-        const textureOptions = {
-            auto: false,
-            wrap: this._renderer.gl.CLAMP_TO_EDGE,
-            src: textureData,
-            premultiplyAlpha: true
-        };
-
-        const mip = twgl.createTexture(this._renderer.gl, textureOptions);
+        const mip = this._createTexture(canvas);
 
         // Check if this is the largest MIP created so far. Currently, silhouettes only get scaled up.
         if (isLargestMIP) {
-            this._silhouette.update(textureData);
+            this._silhouette.update(canvas);
             this._largestMIPScale = scale;
         }
 
         return mip;
     }
 
+    /**
+     * @param {number} scale - The relative size of the MIP
+     * @returns {boolean} true if an image of this size has any pixels.
+     */
+    _canDraw (scale) {
+        return (
+            Math.floor(this._size[0] * scale) > 0 &&
+            Math.floor(this._size[1] * scale) > 0 &&
+            // Even if the canvas at the current scale has a nonzero size, the image's dimensions are floored
+            // pre-scaling; e.g. if an image has a width of 0.4 and is being rendered at 3x scale, the canvas will have
+            // a width of 1, but the image's width will be rounded down to 0 on some browsers (Firefox) prior to being
+            // drawn at that scale, resulting in an IndexSizeError if we attempt to draw it.
+            this._svgImage.naturalWidth > 0 &&
+            this._svgImage.naturalHeight > 0
+        );
+    }
+
+    /**
+     * @param {CanvasRenderingContext2D} context - Everything on its canvas is replaced.
+     * @param {number} scale - The relative size of the MIP
+     * @param {number} left - First column of pixels to draw
+     * @param {number} top - First row of pixels to draw
+     * @param {number} width - Number of columns to draw
+     * @param {number} height - Number of rows to draw
+     */
+    _drawImage (context, scale, left, top, width, height) {
+        context.canvas.width = width;
+        context.canvas.height = height;
+        context.clearRect(0, 0, width, height);
+        context.setTransform(scale, 0, 0, scale, -left, -top);
+        context.drawImage(this._svgImage, 0, 0);
+    }
+
+    /**
+     * @param {HTMLCanvasElement} canvas - The image
+     * @returns {WebGLTexture} A new texture with the image
+     */
+    _createTexture (canvas) {
+        // TW: Reading image data from <canvas> is very slow and causes animations to stutter,
+        // so we just use the canvas directly instead.
+        return twgl.createTexture(this._renderer.gl, {
+            auto: false,
+            wrap: this._renderer.gl.CLAMP_TO_EDGE,
+            src: canvas,
+            premultiplyAlpha: true
+        });
+    }
+
+    /**
+     * Give the silhouette the same image as createMIP(), but without creating a texture. The image is drawn when
+     * something needs the silhouette.
+     * @param {number} scale - The relative size of the MIP
+     */
+    _updateSilhouetteLater (scale) {
+        if (this._largestMIPScale >= scale || !this._canDraw(scale)) return;
+        this._largestMIPScale = scale;
+        const width = Math.floor(this._size[0] * scale);
+        const height = Math.floor(this._size[1] * scale);
+        this._silhouette.updateLater(width, height, () => {
+            this._drawImage(this._context, scale, 0, 0, width, height);
+            return this._canvas;
+        });
+    }
+
     updateSilhouette (scale = [100, 100]) {
         // Ensure a silhouette exists.
-        this.getTexture(scale);
+        const level = this._getMIPLevel(Math.max(Math.abs(scale[0]), Math.abs(scale[1])));
+        if (this._svgImageLoaded && !this._scaledMIPs[level] && this._isLarge(level)) {
+            // Maybe the texture will not be needed, or only a part of it.
+            this._updateSilhouetteLater(Math.pow(2, level - INDEX_OFFSET));
+        } else {
+            this.getTexture(scale);
+        }
         this._silhouette.unlazy();
+    }
+
+    isMetricsReady () {
+        // The default implementation creates a texture for this scale. Only the silhouette has to know about it.
+        if (this._svgImageLoaded) this._updateSilhouetteLater(1);
+        return true;
     }
 
     /**
@@ -198,19 +265,85 @@ class SVGSkin extends Skin {
         return Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
     }
 
+    /**
+     * @param {number} level - Index in _scaledMIPs
+     * @returns {boolean} true if the texture is so large that a part could be better
+     */
+    _isLarge (level) {
+        const scale = Math.pow(2, level - INDEX_OFFSET);
+        return this._size[0] * scale * this._size[1] * scale >= MINIMUM_PIXELS_FOR_PART;
+    }
+
+    getTexturePart (scale) {
+        const scaleX = Math.abs(scale[0]);
+        const scaleY = Math.abs(scale[1]);
+        const level = this._getMIPLevel(Math.max(scaleX, scaleY));
+        // useNearest() can be true for these. Without smoothing, the smallest rounding error could change a pixel.
+        if (scaleX > 99 && scaleX < 101 && scaleY > 99 && scaleY < 101) return null;
+        if (typeof this._parts[level] === 'undefined') {
+            // Something could have replaced these to get other images.
+            if (this.getTexture !== originalGetTexture || this.createMIP !== originalCreateMIP) return null;
+            if (!this._svgImageLoaded || this._scaledMIPs[level] || !this._isLarge(level)) return null;
+            this._parts[level] = this._createPart(Math.pow(2, level - INDEX_OFFSET));
+        }
+        return this._parts[level];
+    }
+
+    /**
+     * @param {number} scale - The relative size of the MIP
+     * @returns {import('./Skin').TexturePart|null} null if it's not worth it.
+     */
+    _createPart (scale) {
+        if (!this._canDraw(scale)) return null;
+        if (this._visibleBox === null) this._visibleBox = this._findVisibleBox();
+        const box = this._visibleBox;
+        const width = Math.floor(this._size[0] * scale);
+        const height = Math.floor(this._size[1] * scale);
+        // One more pixel on each side. So if something reads the texture outside of the part, it gets an empty pixel,
+        // unless the visible part ends at the edge of the image, where it gets the same as without parts.
+        const left = Math.max(0, Math.floor(box[0] * width) - 1);
+        const top = Math.max(0, Math.floor(box[1] * height) - 1);
+        const partWidth = Math.min(width, Math.ceil(box[2] * width) + 1) - left;
+        const partHeight = Math.min(height, Math.ceil(box[3] * height) + 1) - top;
+        if (partWidth * partHeight > width * height * MAXIMUM_PART) return null;
+
+        if (!__sharedContext) {
+            __sharedContext = document.createElement('canvas').getContext('2d');
+        }
+        this._drawImage(__sharedContext, scale, left, top, partWidth, partHeight);
+        const texture = this._createTexture(__sharedContext.canvas);
+        this._updateSilhouetteLater(scale);
+        this.hasTextureParts = true;
+        return {
+            texture,
+            left: left / width,
+            top: top / height,
+            scaleX: width / partWidth,
+            scaleY: height / partHeight
+        };
+    }
+
+    /**
+     * @param {number} level - Index in _scaledMIPs
+     * @returns {boolean} See hasTexture()
+     */
+    _hasLevel (level) {
+        return !!(this._scaledMIPs[level] || this._parts[level]);
+    }
+
     hasTexture (scaleX, scaleY) {
-        return !!this._scaledMIPs[this._getMIPLevel(Math.max(Math.abs(scaleX), Math.abs(scaleY)))];
+        return this._hasLevel(this._getMIPLevel(Math.max(Math.abs(scaleX), Math.abs(scaleY))));
     }
 
     getTextureRange (scale) {
         const level = this._getMIPLevel(Math.abs(scale));
-        if (!this._scaledMIPs[level]) {
+        if (!this._hasLevel(level)) {
             return null;
         }
         let low = level;
-        while (low > 0 && this._scaledMIPs[low - 1]) low--;
+        while (low > 0 && this._hasLevel(low - 1)) low--;
         let high = level;
-        while (this._scaledMIPs[high + 1]) high++;
+        while (this._hasLevel(high + 1)) high++;
         // The result of Math.log2 is rounded, so numbers slightly above a power of 2 can belong to either level.
         const smallest = low === 0 ? -1 : Math.pow(2, low - 1 - INDEX_OFFSET) * 100 * (1 + 1e-9);
         const largest = high >= this._getMIPLevel(Infinity) ? Infinity : Math.pow(2, high - INDEX_OFFSET) * 100;
@@ -233,6 +366,11 @@ class SVGSkin extends Skin {
         this._renderer.flushStampsOfSkin(this);
         this._scaledMIPs.forEach(oldMIP => this._renderer.gl.deleteTexture(oldMIP));
         this._scaledMIPs.length = 0;
+        this._parts.forEach(part => {
+            if (part) this._renderer.gl.deleteTexture(part.texture);
+        });
+        this._parts.length = 0;
+        this.hasTextureParts = false;
         this._largestMIPScale = 0;
     }
 
@@ -247,6 +385,8 @@ class SVGSkin extends Skin {
         const svgTag = loadSvgString(svgData);
         const svgText = serializeSvgToString(svgTag, this._renderer.customFonts);
         this._renderer.flushStampsOfSkin(this);
+        // Until the new image has loaded, the silhouette is the one of the old image.
+        this._silhouette.drawNow();
         this._svgImageLoaded = false;
 
         const {x, y, width, height} = svgTag.viewBox.baseVal;
@@ -289,5 +429,8 @@ class SVGSkin extends Skin {
     }
 
 }
+
+const originalGetTexture = SVGSkin.prototype.getTexture;
+const originalCreateMIP = SVGSkin.prototype.createMIP;
 
 module.exports = SVGSkin;

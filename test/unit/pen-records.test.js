@@ -88,7 +88,11 @@ test('drawLinesAndStamps keeps the order', () => {
 test('getTextureRange of SVGs is the same as hasTexture', () => {
     const scales = [0, 1e-9, 0.1, 5, 25, 25.001, 49, 50, 50.0001, 99.9, 100, 100.0001, 150, 200, 201, 700, 800, 801, 1e9];
     for (const levels of [[], [8], [0], [7, 8, 9], [6, 8], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [11]]) {
-        const skin = Object.assign(Object.create(SVGSkin.prototype), {_scaledMIPs: [], _maxTextureScale: 8});
+        const skin = Object.assign(Object.create(SVGSkin.prototype), {
+            _scaledMIPs: [],
+            _parts: [],
+            _maxTextureScale: 8
+        });
         for (const level of levels) skin._scaledMIPs[level] = {};
         for (const scale of scales) {
             const range = skin.getTextureRange(scale);

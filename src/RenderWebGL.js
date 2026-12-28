@@ -1283,9 +1283,10 @@ class RenderWebGL extends EventEmitter {
                 scale[0] = scale[0] * framebufferWidth / nativeWidth;
                 scale[1] = scale[1] * framebufferHeight / nativeHeight;
             }
-            const texture = skin.getTexture(scale);
+            const part = SpriteBatcher.canUsePart(drawable.enabledEffects) ? skin.getTexturePart(scale) : null;
+            const texture = part === null ? skin.getTexture(scale) : part.texture;
             if (texture) {
-                batcher.addDrawable(drawable, texture, skin.useNearest(scale, drawable), flush);
+                batcher.addDrawable(drawable, texture, skin.useNearest(scale, drawable), flush, part);
             }
         }
         flush();
@@ -2547,7 +2548,10 @@ class RenderWebGL extends EventEmitter {
                 // This can change the silhouette, which touching blocks use. Browsers can also decide to draw a
                 // <canvas> with or without the GPU depending on what happened before, which changes how smooth it is.
                 // So don't wait until the stamp is drawn.
-                stampDrawable.skin.getTexture([scaleX, scaleY]);
+                stampDrawable.skin.prepareTexture(
+                    [scaleX, scaleY],
+                    SpriteBatcher.canUsePart(stampDrawable.enabledEffects)
+                );
             }
             let clip = null;
             if (!stampDrawable.needsConvexHullPoints()) {
