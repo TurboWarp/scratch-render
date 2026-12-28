@@ -13,6 +13,7 @@ const RenderConstants = require('./RenderConstants');
 const ShaderManager = require('./ShaderManager');
 const SVGSkin = require('./SVGSkin');
 const SpriteBatcher = require('./SpriteBatcher');
+const SkinPreparer = require('./SkinPreparer');
 const StampBuffer = require('./StampBuffer');
 const TextBubbleSkin = require('./TextBubbleSkin');
 const TouchingQueries = require('./TouchingQueries');
@@ -697,6 +698,14 @@ class RenderWebGL extends EventEmitter {
         // tw: high quality pen may have been enabled before the pen skin was created
         this._updateRenderQuality();
         return skinId;
+    }
+
+    /**
+     * Make all skins that exist now faster to draw for the first time. Call this while there is nothing else to do.
+     * @returns {SkinPreparer} Call its continue() until that returns false.
+     */
+    prepareSkins () {
+        return new SkinPreparer(this);
     }
 
     /**

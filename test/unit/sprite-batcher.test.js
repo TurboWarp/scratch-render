@@ -105,7 +105,7 @@ test('effects that change shapes', () => {
     add();
     batcher.addDrawable(drawable, {}, false, () => {});
     assert.deepEqual([0, 1, 2, 3].map(i => getInstance(i)[7]), [0, 8, 61, 61]);
-    const getDistortion = i => Array.from(batcher._distortions.subarray(i * 14, (i * 14) + 6));
+    const getDistortion = i => Array.from(batcher._distortions.subarray(i * 16, (i * 16) + 6));
     const pi = Math.fround(Math.PI);
     assert.deepEqual(getDistortion(1), [1, -pi, 0, 1, 10, 20]);
     assert.deepEqual(getDistortion(2), [1.5, -pi, 2, 4, 10, 20]);
@@ -119,7 +119,7 @@ test('clip rectangles', () => {
     stamps.add(drawable, 0);
     add();
     assert.deepEqual([0, 1].map(i => getInstance(i)[7]), [128, 0]);
-    assert.deepEqual(Array.from(batcher._distortions.subarray(10, 14)), [225, 165, 255, 195]);
+    assert.deepEqual(Array.from(batcher._distortions.subarray(12, 16)), [225, 165, 255, 195]);
 });
 
 test('all texture units that the shader can read have a new texture before the first draw', () => {

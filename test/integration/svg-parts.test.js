@@ -10,7 +10,7 @@ describeEachBrowser(context => {
         const results = await context.page.evaluate(`(${runSVGParts})(render.constructor)`);
         assert.ok(results.length > 0);
         for (const {name, usedPart, different, largest, errors, touching, differentAnswers} of results) {
-            assert.equal(usedPart, !/^full|fisheye|pixelate/.test(name), name);
+            assert.equal(usedPart, !/^full|mosaic|pixelate/.test(name), name);
             // Rounding, twice with the color effect
             assert.ok(largest <= 2 && different <= 1000, `${name}: ${different} pixels, ${largest}`);
             assert.deepEqual(errors, [0, 0], name);

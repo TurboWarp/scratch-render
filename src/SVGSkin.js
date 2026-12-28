@@ -190,6 +190,33 @@ class SVGSkin extends Skin {
     }
 
     /**
+     * @returns {boolean} true if the browser hasn't read the image yet
+     */
+    isLoading () {
+        return !this._svgImageLoaded && !this._svgImage.complete;
+    }
+
+    /**
+     * @returns {boolean} true if the image can be drawn but nothing has drawn it so far. See SkinPreparer.
+     */
+    needsPreparation () {
+        return this._svgImageLoaded && this._largestMIPScale === 0 && this._canDraw(1);
+    }
+
+    /**
+     * Draw the whole image so that it fits.
+     * @param {CanvasRenderingContext2D} context - Everything on its canvas is replaced.
+     */
+    drawSmall (context) {
+        const {width, height} = context.canvas;
+        const scale = Math.min(1, width / this._size[0], height / this._size[1]);
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.clearRect(0, 0, width, height);
+        context.setTransform(scale, 0, 0, scale, 0, 0);
+        context.drawImage(this._svgImage, 0, 0);
+    }
+
+    /**
      * @param {HTMLCanvasElement} canvas - The image
      * @returns {WebGLTexture} A new texture with the image
      */
