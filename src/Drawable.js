@@ -440,10 +440,12 @@ class Drawable {
      * @param {number} rawValue A new effect value.
      */
     updateEffect (effectName, rawValue) {
+        const effectInfo = ShaderManager.EFFECT_INFO[effectName];
+        // This is called for all effects of each new clone, and they usually don't have any.
+        if (!rawValue && (this.enabledEffects & effectInfo.mask) === 0) return;
         this.stateVersion++;
         this._shapeChanged();
         this._setRendererDirty();
-        const effectInfo = ShaderManager.EFFECT_INFO[effectName];
         if (rawValue) {
             this.enabledEffects |= effectInfo.mask;
         } else {
