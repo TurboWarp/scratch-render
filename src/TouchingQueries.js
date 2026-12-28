@@ -627,12 +627,27 @@ class Scene {
          * @type {function(number): Uint16Array}
          */
         this.allocate = length => new Uint16Array(length);
-        // Rows that can have something other than 0
+        // Rows and columns that can have something other than 0
         this._firstRow = Infinity;
         this._lastRow = -1;
+        this._firstColumn = Infinity;
+        this._lastColumn = -1;
+
+        /**
+         * Indexes of drawables that can be somewhere in the area below. See look().
+         * @type {number[]}
+         */
+        this._near = [];
+        this._nearLeft = Infinity;
+        this._nearRight = -Infinity;
+        this._nearBottom = Infinity;
+        this._nearTop = -Infinity;
 
         /** Goes up when getLayers() or anything else that sampling depends on could be different */
         this.revision = 0;
+
+        /** Goes up when known colors were forgotten */
+        this.losses = 0;
     }
 
     /**
@@ -696,6 +711,8 @@ class Scene {
 
         const oldExcluded = this.excluded;
         this.excluded = excluded;
+        // this._near could be wrong now
+        this._nearLeft = Infinity;
         const {drawables} = this;
         const oldCount = drawables.length;
         const list = renderer._drawList;
@@ -792,6 +809,8 @@ class Scene {
             this.codes = this.allocate(width * height);
             this._firstRow = 0;
             this._lastRow = height - 1;
+            this._firstColumn = 0;
+            this._lastColumn = width - 1;
         }
         for (let i = 0; i < 4; i++) {
             if (this._background[i] !== color[i]) {
@@ -849,28 +868,54 @@ class Scene {
      */
     _forget (index) {
         this.revision++;
-        const {outerBounds: outer, width} = this;
-        const left = Math.max(0, outer[index * 4] - this.left);
-        const right = Math.min(width - 1, outer[(index * 4) + 1] - this.left);
+        const {outerBounds: outer} = this;
+        const left = Math.max(this._firstColumn, outer[index * 4] - this.left);
+        const right = Math.min(this._lastColumn, outer[(index * 4) + 1] - this.left);
         const first = Math.max(this._firstRow, outer[(index * 4) + 2] - this.bottom);
         const last = Math.min(this._lastRow, outer[(index * 4) + 3] - this.bottom);
         if (left > right || first > last) return;
+        if (
+            left === this._firstColumn && right === this._lastColumn && first === this._firstRow && last === this._lastRow
+        ) {
+            this._clear();
+        } else {
+            this._fill(left, right, first, last);
+        }
+    }
+
+    /**
+     * Forget a rectangle of this.codes.
+     * @param {number} left
+     * @param {number} right
+     * @param {number} first
+     * @param {number} last
+     */
+    _fill (left, right, first, last) {
+        const {codes, width} = this;
+        this.losses++;
         if (left === 0 && right === width - 1) {
-            this.codes.fill(UNKNOWN, first * width, (last + 1) * width);
+            codes.fill(UNKNOWN, first * width, (last + 1) * width);
             return;
         }
         for (let row = first; row <= last; row++) {
-            this.codes.fill(UNKNOWN, (row * width) + left, (row * width) + right + 1);
+            codes.fill(UNKNOWN, (row * width) + left, (row * width) + right + 1);
         }
+    }
+
+    /** Forget everything in this.codes. If only a few pixels are known, this is quick. */
+    _clear () {
+        if (this._firstRow <= this._lastRow && this._firstColumn <= this._lastColumn) {
+            this._fill(this._firstColumn, this._lastColumn, this._firstRow, this._lastRow);
+        }
+        this._firstRow = Infinity;
+        this._lastRow = -1;
+        this._firstColumn = Infinity;
+        this._lastColumn = -1;
     }
 
     _forgetAll () {
         this.revision++;
-        if (this._firstRow <= this._lastRow) {
-            this.codes.fill(UNKNOWN, this._firstRow * this.width, (this._lastRow + 1) * this.width);
-        }
-        this._firstRow = Infinity;
-        this._lastRow = -1;
+        this._clear();
     }
 
     /**
@@ -912,7 +957,34 @@ class Scene {
         ) return false;
         if (bottom - this.bottom < this._firstRow) this._firstRow = bottom - this.bottom;
         if (top - this.bottom > this._lastRow) this._lastRow = top - this.bottom;
+        if (left - this.left < this._firstColumn) this._firstColumn = left - this.left;
+        if (right - this.left > this._lastColumn) this._lastColumn = right - this.left;
         return true;
+    }
+
+    /**
+     * Call this before sample() is used for many pixels in an area. It works everywhere, but is quicker there, because it
+     * doesn't have to look at drawables that are somewhere else. Projects can have hundreds of clones.
+     * @param {number} left
+     * @param {number} right
+     * @param {number} bottom
+     * @param {number} top
+     */
+    look (left, right, bottom, top) {
+        const {outerBounds: outer, _near: near} = this;
+        let count = 0;
+        for (let i = 0; i < this.drawables.length; i++) {
+            const start = i * 4;
+            if (left > outer[start + 1] || right < outer[start] || bottom > outer[start + 3] || top < outer[start + 2]) {
+                continue;
+            }
+            near[count++] = i;
+        }
+        near.length = count;
+        this._nearLeft = left;
+        this._nearRight = right;
+        this._nearBottom = bottom;
+        this._nearTop = top;
     }
 
     /**
@@ -922,13 +994,17 @@ class Scene {
      * @returns {number} Code of the color there + 1, or UNKNOWN if it's more complicated
      */
     _sampleQuickly (x, y) {
-        const {drawables, bounds, outerBounds: outer, _shapes: shapes, _arePrepared: arePrepared} = this;
-        const count = drawables.length;
+        const {drawables, bounds, outerBounds: outer, _shapes: shapes, _arePrepared: arePrepared, _near: near} = this;
+        if (x < this._nearLeft || x > this._nearRight || y < this._nearBottom || y > this._nearTop) {
+            this.look(-Infinity, Infinity, -Infinity, Infinity);
+        }
+        const count = near.length;
         // The rounding of these arrays matters.
         const result = __blended;
         const color = __color;
         let blendAlpha = 1;
-        for (let i = 0; i < count; i++) {
+        for (let n = 0; n < count; n++) {
+            const i = near[n];
             const start = i * 4;
             if (x < outer[start] || x > outer[start + 1] || y < outer[start + 2] || y > outer[start + 3]) continue;
             if (drawables[i] === this.excluded) continue;
@@ -987,13 +1063,15 @@ class Scene {
     }
 
     /**
-     * Prepare for using more rows of this.codes.
+     * Prepare for using all columns of more rows of this.codes.
      * @param {number} bottom
      * @param {number} top
      */
     useRows (bottom, top) {
         this._firstRow = Math.min(this._firstRow, bottom - this.bottom);
         this._lastRow = Math.max(this._lastRow, top - this.bottom);
+        this._firstColumn = 0;
+        this._lastColumn = this.width - 1;
     }
 
     /**
@@ -1230,6 +1308,7 @@ class TouchingQueries {
         this._stepX = 0;
         this._stepY = 0;
         this._steps = 1;
+        this._lastLosses = 0;
 
         /** @type {Mask[]} */
         this._masks = [];
@@ -1409,6 +1488,7 @@ class TouchingQueries {
         const canRemember = scene.use(bounds);
         const {codes, width} = scene;
         const wanted = code + 1;
+        scene.look(left, right, bottom, top);
         let isNew = false;
         let isTouching = false;
          
@@ -1465,14 +1545,22 @@ class TouchingQueries {
         this._stepY = stepY;
         this._lastLeft = left;
         this._lastBottom = bottom;
-        if (!isSameStep) {
+        const scene = this._scene;
+        // If something else changes between the questions, for example the backdrop, then the colors would be forgotten
+        // before anything asks for them.
+        const isStable = scene.losses === this._lastLosses;
+        this._lastLosses = scene.losses;
+        if (!isSameStep || !isStable) {
             this._steps = 1;
             return;
         }
-        const scene = this._scene;
         const area = (right - left + 1) * (top - bottom + 1);
         if (area > MAX_LOOK_AHEAD_AREA) return;
         this._steps = Math.min(this._steps * 2, MAX_LOOK_AHEAD);
+        scene.look(
+            left + Math.min(0, stepX * this._steps), right + Math.max(0, stepX * this._steps),
+            bottom + Math.min(0, stepY * this._steps), top + Math.max(0, stepY * this._steps)
+        );
 
         const {codes, width, height} = scene;
         let last = 0;
@@ -1609,6 +1697,7 @@ class TouchingQueries {
             scene.allowSize(shape.isUsual ? shape.size : Infinity);
             const canRemember = scene.use(bounds);
             const {codes, width} = scene;
+            scene.look(left, right, bounds.bottom, lastRow);
             let {x} = answers;
             for (let {y} = answers; y <= lastRow; y++) {
                 const start = ((y - scene.bottom) * width) - scene.left;
