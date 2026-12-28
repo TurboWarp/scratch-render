@@ -32,7 +32,7 @@ const runSVGParts = async Renderer => {
             [450, 350]
         );
         const skin = renderer._allSkins[id];
-        await new Promise(resolve => skin.once('WasAltered', resolve));
+        while (!skin._svgImageLoaded) await new Promise(resolve => setTimeout(resolve, 5));
         if (!useParts) skin.getTexturePart = () => null;
         const drawable = renderer.createDrawable('sprite');
         renderer.updateDrawableSkinId(drawable, id);

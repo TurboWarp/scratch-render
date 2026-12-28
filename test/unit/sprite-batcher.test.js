@@ -264,10 +264,10 @@ test('warmUp draws one invisible instance and leaves nothing behind', () => {
         return null;
     }});
     const batcher = new SpriteBatcher(gl);
+    batcher._compile = features => {
+        batcher._programs.set(features, {isReady: true, projection: null, unitMap: new Int32Array(16), units: 1});
+    };
     batcher.isReady();
-    batcher._programs.forEach(info => {
-        info.isReady = true;
-    });
     batcher.warmUp();
     assert.ok(batcher.isWarm);
     assert.deepEqual(calls.filter(i => i[0] === 'drawArraysInstanced').map(i => i[4]), [1]);
