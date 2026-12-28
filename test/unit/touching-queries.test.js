@@ -443,6 +443,17 @@ test('masks have the same answers after the drawable moves', () => {
     assert.ok(questions > SEEDS * 5 && touching > questions / 20, `${touching} of ${questions}`);
 });
 
+test('effects that change the shape forget the convex hull even if they stay 0', () => {
+    const {small} = setupListener();
+    const points = [[0, 0], [4, 0], [4, 4]];
+    for (const [effect, isForgotten] of [['ghost', false], ['color', false], ['whirl', true], ['fisheye', true]]) {
+        small.setConvexHullPoints(points);
+        assert.equal(small.needsConvexHullPoints(), false);
+        small.updateEffect(effect, 0);
+        assert.equal(small.needsConvexHullPoints(), isForgotten, effect);
+    }
+});
+
 test('settings make listeners forget', () => {
     const {renderer, ask, isValid} = setupListener();
     renderer.markSkinAsPrivate(1);
