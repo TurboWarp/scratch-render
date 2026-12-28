@@ -686,6 +686,9 @@ class RenderWebGL extends EventEmitter {
      * @returns {!int} the ID for the new skin.
      */
     createPenSkin () {
+        // The project will probably use the pen before the next frame is drawn.
+        this._checkSpriteBatcher();
+
         const skinId = this._nextSkinId++;
         const newSkin = new PenSkin(skinId, this);
         this._allSkins[skinId] = newSkin;
@@ -1174,15 +1177,24 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * Find out if the shaders of the sprite batcher are ready.
+     * @private
+     */
+    _checkSpriteBatcher () {
+        if (this.spriteBatcher !== null) {
+            this.canUseSpriteBatcher = this.spriteBatcher.isReady();
+        }
+    }
+
+    /**
      * Draw all current drawables and present the frame on the canvas.
      */
     draw () {
+        // Even if nothing has to be drawn, so that a project that starts later can use it from the beginning.
+        this._checkSpriteBatcher();
+
         if (!this.dirty) {
             return;
-        }
-
-        if (this.spriteBatcher !== null) {
-            this.canUseSpriteBatcher = this.spriteBatcher.isReady();
         }
 
         // In case an extension changed something without telling us
