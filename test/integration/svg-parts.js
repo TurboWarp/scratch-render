@@ -12,9 +12,9 @@ const runSVGParts = async Renderer => {
     const costumes = {
         middle: '<circle cx="500" cy="300" r="60" fill="red" stroke="blue" stroke-width="5"/>',
         // Ends at the edge of the costume, which is sharp
-        edge: '<rect x="820" y="500" width="100" height="100" fill="green"/><path d="M700 640 L900 700 L880 650" fill="#a0f8"/>',
+        edge: '<rect x="650" y="900" width="100" height="120" fill="green"/><path d="M700 640 L900 700 L880 650" fill="#a0f8"/>',
         thin: '<path d="M200 100 C 240 300 280 80 330 200" stroke="black" stroke-width="0.7" fill="none"/>',
-        full: '<rect x="1" y="1" width="890" height="690" fill="orange"/>'
+        full: '<rect x="1" y="1" width="1290" height="990" fill="orange"/>'
     };
     const setup = async (name, useParts) => {
         const renderer = new Renderer(document.createElement('canvas'));
@@ -28,7 +28,7 @@ const runSVGParts = async Renderer => {
         }
         if (!renderer.canUseSpriteBatcher) throw new Error('Batches are not available');
         const id = renderer.createSVGSkin(
-            `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700" viewBox="0 0 900 700">${costumes[name]}</svg>`,
+            `<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="1000" viewBox="0 0 1300 1000">${costumes[name]}</svg>`,
             [450, 350]
         );
         const skin = renderer._allSkins[id];
@@ -49,6 +49,9 @@ const runSVGParts = async Renderer => {
     const results = [];
     for (const name of Object.keys(costumes)) {
         for (const [size, direction, position, effects = {}, quality = false] of [
+            [100, 90, [0, 0]],
+            [100, 0, [13, -40]],
+            [100, 90, [0.3, 0.7]],
             [190, 90, [0, 0]],
             [200, 90, [-120, 40]],
             [350, 33, [40.3, -70.2]],

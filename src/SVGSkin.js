@@ -15,7 +15,11 @@ const INDEX_OFFSET = 8;
 
 /**
  * If a texture would have at least this many pixels, it is worth to find out if only a part of them is visible. Some
- * animations and 3D engines have a lot of large costumes that are mostly empty.
+ * animations and 3D engines have a lot of large costumes that are mostly empty. Others have an invisible shape around the
+ * costume that makes it 20 times larger than the stage, to get around the limits for sizes and positions.
+ *
+ * Positions in the texture can be rounded differently with a part. That changes some colors by 1/255. Without smoothing
+ * (see useNearest) it can also move an edge by one pixel if the costume is exactly between two pixels.
  */
 const MINIMUM_PIXELS_FOR_PART = 1024 * 1024;
 
@@ -275,11 +279,7 @@ class SVGSkin extends Skin {
     }
 
     getTexturePart (scale) {
-        const scaleX = Math.abs(scale[0]);
-        const scaleY = Math.abs(scale[1]);
-        const level = this._getMIPLevel(Math.max(scaleX, scaleY));
-        // useNearest() can be true for these. Without smoothing, the smallest rounding error could change a pixel.
-        if (scaleX > 99 && scaleX < 101 && scaleY > 99 && scaleY < 101) return null;
+        const level = this._getMIPLevel(Math.max(Math.abs(scale[0]), Math.abs(scale[1])));
         if (typeof this._parts[level] === 'undefined') {
             // Something could have replaced these to get other images.
             if (this.getTexture !== originalGetTexture || this.createMIP !== originalCreateMIP) return null;
