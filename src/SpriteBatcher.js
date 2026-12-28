@@ -136,6 +136,8 @@ class SpriteBatcher {
          * @type {Map<number, {program: WebGLProgram, isReady: boolean, hasFailed: boolean}>}
          */
         this._programs = new Map();
+        /** true after {@link warmUp} */
+        this.isWarm = false;
         /** How often each set of features was used. */
         this._uses = new Map();
         this._parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
@@ -870,6 +872,20 @@ class SpriteBatcher {
             }
         }
         return main.isReady;
+    }
+
+    /**
+     * Draw something invisible. Browsers and drivers do a part of the work for a new shader when it is used for the first
+     * time (20 ms for ours on a laptop), so it is better if that happens before the project starts. Needs {@link isReady}.
+     */
+    warmUp () {
+        this.isWarm = true;
+        this._instances.fill(0, 0, INSTANCE_FLOATS);
+        this._instanceCount = 1;
+        this._features = ALL_FEATURES;
+        // With only zeros in the matrix there is nothing on the screen, but the GPU has to try. Drawing zero instances does
+        // not help.
+        this.draw(new Float32Array(16), [1, 1]);
     }
 
     /**

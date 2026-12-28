@@ -1192,6 +1192,12 @@ class RenderWebGL extends EventEmitter {
     draw () {
         // Even if nothing has to be drawn, so that a project that starts later can use it from the beginning.
         this._checkSpriteBatcher();
+        if (this.canUseSpriteBatcher && !this.spriteBatcher.isWarm) {
+            this._doExitDrawRegion();
+            this.isDrawing = true;
+            this.spriteBatcher.warmUp();
+            this.isDrawing = false;
+        }
 
         if (!this.dirty) {
             return;

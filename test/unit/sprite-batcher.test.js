@@ -256,3 +256,22 @@ test('replaces the least recently used texture when all units are taken', () => 
     );
     assert.deepEqual([16, 17, 18, 19].map(i => getInstance(i)[6]), [0, 1, 2, 1]);
 });
+
+test('warmUp draws one invisible instance and leaves nothing behind', () => {
+    const calls = [];
+    const gl = new Proxy({}, {get: (_, name) => (...args) => {
+        calls.push([name, ...args]);
+        return null;
+    }});
+    const batcher = new SpriteBatcher(gl);
+    batcher.isReady();
+    batcher._programs.forEach(info => {
+        info.isReady = true;
+    });
+    batcher.warmUp();
+    assert.ok(batcher.isWarm);
+    assert.deepEqual(calls.filter(i => i[0] === 'drawArraysInstanced').map(i => i[4]), [1]);
+    assert.ok(calls.find(i => i[0] === 'uniformMatrix4fv')[3].every(i => i === 0));
+    assert.equal(batcher._instanceCount, 0);
+    assert.equal(batcher._features, 0);
+});
