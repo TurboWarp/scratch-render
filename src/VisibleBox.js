@@ -6,8 +6,13 @@
  * Boxes are arrays with left, top, right, bottom in texture coordinates: 0 to 1, with 0, 0 at the top left.
  */
 
-/** Images are drawn with at most this width and height to find out. */
-const MAX_SIZE = 256;
+/** Images are drawn with this width or height to find out, or their own if that is smaller. */
+const SIZE = 256;
+
+/**
+ * But not smaller than this. Some costumes are 20 times larger than the stage, and then small things could disappear.
+ */
+const MINIMUM_SCALE = 1 / 8;
 
 /** @type {CanvasRenderingContext2D|null} */
 let __context = null;
@@ -59,7 +64,7 @@ const getBoxOfImage = (image, width, height) => {
     if (__context === null) {
         __context = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
     }
-    const scale = Math.min(1, MAX_SIZE / Math.max(width, height));
+    const scale = Math.min(1, Math.max(MINIMUM_SCALE, SIZE / Math.max(width, height)));
     const w = Math.max(1, Math.ceil(width * scale));
     const h = Math.max(1, Math.ceil(height * scale));
     __context.canvas.width = w;

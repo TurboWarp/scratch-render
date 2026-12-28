@@ -26,7 +26,7 @@ const MAX_INSTANCES = 16384;
 
 /**
  * Things that are rare have a buffer of their own which is only used if something needs it:
- * - a_distortion: fisheye, whirl, pixelate, mosaic
+ * - a_distortion: fisheye, whirl, pixelate, mosaic, or which part of the skin the texture has
  * - a_skinSize: width and height of the skin
  * - a_part: the part of the skin that has to be drawn as left, top, right, bottom in texture coordinates
  * - a_clip: nothing outside of this is drawn: left, bottom, right, top in pixels
@@ -46,6 +46,11 @@ const EFFECT_MOSAIC = 32;
 const EFFECT_PART = 64;
 /** Not an effect: a_clip is used. */
 const EFFECT_CLIP = 128;
+/**
+ * Not an effect: the texture only has a part of the skin. a_distortion has the values of {@link TexturePart}. Always used
+ * together with EFFECT_PART and never with effects that change the shape.
+ */
+const EFFECT_PART_TEXTURE = 256;
 
 /** If at least this many pixels are covered, it can be worth to find out which part of the skin is visible. */
 const LARGE_AREA = 20000;
@@ -131,6 +136,8 @@ class SpriteBatcher {
          * @type {Map<number, {program: WebGLProgram, isReady: boolean, hasFailed: boolean}>}
          */
         this._programs = new Map();
+        /** true after {@link warmUp} */
+        this.isWarm = false;
         /** How often each set of features was used. */
         this._uses = new Map();
         this._parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
@@ -225,6 +232,14 @@ class SpriteBatcher {
     static isSupported (gl) {
         // Everything also has a path without batching, so it's not worth having a second version for WebGL 1.
         return typeof gl.createSampler === 'function' && typeof gl.drawArraysInstanced === 'function';
+    }
+
+    /**
+     * @param {number} effects Bitmask of ShaderManager.EFFECT_INFO
+     * @returns {boolean} true if the result of Skin#getTexturePart can be used
+     */
+    static canUsePart (effects) {
+        return (effects & SHAPE_MASK) === 0;
     }
 
     /**
@@ -348,8 +363,14 @@ class SpriteBatcher {
                 __scale[0] = scaleX * penWidth / stageWidth;
                 __scale[1] = scaleY * penHeight / stageHeight;
             }
-            const texture = skin.getTexture(__scale);
+            const texturePart = skin.hasTextureParts && (effects & SHAPE_MASK) === 0 ?
+                skin.getTexturePart(__scale) : null;
+            const texture = texturePart === null ? skin.getTexture(__scale) : texturePart.texture;
             if (!texture) continue;
+            if (texturePart !== null) {
+                this._findPart(skin, scaledWidth, scaledHeight);
+                hasPart = true;
+            }
             __stamped.enabledEffects = effects;
             __stamped._direction = direction;
             const nearest = skin.useNearest(__scale, __stamped);
@@ -373,6 +394,10 @@ class SpriteBatcher {
             if (hasPart) {
                 instances[index + 7] += EFFECT_PART;
                 this._setPart(__part);
+                if (texturePart !== null) {
+                    instances[index + 7] += EFFECT_PART_TEXTURE;
+                    this._setTexturePart(texturePart);
+                }
             }
             if (f32[word + FIELDS.CLIP_LEFT] < f32[word + FIELDS.CLIP_RIGHT]) {
                 instances[index + 7] += EFFECT_CLIP;
@@ -426,6 +451,33 @@ class SpriteBatcher {
     }
 
     /**
+     * Find out which part of a skin has to be drawn if its texture is only a part. The result is __part.
+     * @param {Skin} skin The skin
+     * @param {number} width Its width on the stage. Can be negative.
+     * @param {number} height Its height on the stage. Can be negative.
+     * @private
+     */
+    _findPart (skin, width, height) {
+        // The box is known because the texture was made with it.
+        const box = skin._visibleBox;
+        distortBox(box, 2 / Math.max(1, Math.min(Math.abs(width), Math.abs(height))), 1, 0, __part);
+    }
+
+    /**
+     * The texture of the last instance only has a part of the skin.
+     * @param {import('./Skin').TexturePart} part The part
+     * @private
+     */
+    _setTexturePart (part) {
+        const index = this._useDistortions();
+        const distortions = this._distortions;
+        distortions[index] = part.left;
+        distortions[index + 1] = part.top;
+        distortions[index + 2] = part.scaleX;
+        distortions[index + 3] = part.scaleY;
+    }
+
+    /**
      * Add effects that change the shape to the last instance.
      * @param {number} fisheye As in Drawable#_uniforms, like the others
      * @param {number} whirl See above
@@ -451,8 +503,10 @@ class SpriteBatcher {
      * @param {WebGLTexture} texture Its texture
      * @param {boolean} nearest true to not smooth the texture
      * @param {function} flush See {@link addStamps}
+     * @param {import('./Skin').TexturePart|null} [texturePart] If the texture is only a part of the skin, which part.
+     * Needs {@link canUsePart}.
      */
-    addDrawable (drawable, texture, nearest, flush) {
+    addDrawable (drawable, texture, nearest, flush, texturePart = null) {
         if (this._instanceCount === MAX_INSTANCES) {
             flush();
         }
@@ -491,6 +545,15 @@ class SpriteBatcher {
         instances[index + 10] = ghost;
 
         this._features |= effectBits & EFFECT_COLOR;
+        if (texturePart !== null) {
+            const skin = drawable.skin;
+            const size = skin.size;
+            const scale = drawable.scale;
+            this._findPart(skin, size[0] * scale[0] / 100, size[1] * scale[1] / 100);
+            instances[index + 7] += EFFECT_PART + EFFECT_PART_TEXTURE;
+            this._setPart(__part);
+            this._setTexturePart(texturePart);
+        }
         if ((effects & SHAPE_MASK) !== 0) {
             const bits = getDistortionBits(effects);
             this._features |= bits;
@@ -809,6 +872,20 @@ class SpriteBatcher {
             }
         }
         return main.isReady;
+    }
+
+    /**
+     * Draw something invisible. Browsers and drivers do a part of the work for a new shader when it is used for the first
+     * time (20 ms for ours on a laptop), so it is better if that happens before the project starts. Needs {@link isReady}.
+     */
+    warmUp () {
+        this.isWarm = true;
+        this._instances.fill(0, 0, INSTANCE_FLOATS);
+        this._instanceCount = 1;
+        this._features = ALL_FEATURES;
+        // With only zeros in the matrix there is nothing on the screen, but the GPU has to try. Drawing zero instances does
+        // not help.
+        this.draw(new Float32Array(16), [1, 1]);
     }
 
     /**

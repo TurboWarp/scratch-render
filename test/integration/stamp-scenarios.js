@@ -38,6 +38,7 @@ const runStampScenarios = async Renderer => {
             if (!renderer.canUseSpriteBatcher) throw new Error('Batches are not available');
         } else {
             renderer.spriteBatcher = null;
+            renderer.canUseSpriteBatcher = false;
         }
         const readPen = () => {
             const skin = renderer._allSkins[penSkin];

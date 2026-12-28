@@ -27,7 +27,7 @@ const runSVGSizes = async Renderer => {
                 [20, 20]
             );
             const skin = renderer._allSkins[id];
-            await new Promise(resolve => skin.once('WasAltered', resolve));
+            while (!skin._svgImageLoaded) await new Promise(resolve => setTimeout(resolve, 5));
             const drawable = renderer.createDrawable('sprite');
             renderer.updateDrawableSkinId(drawable, id);
             reads = 0;

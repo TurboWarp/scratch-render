@@ -235,6 +235,9 @@ class RenderWebGL extends EventEmitter {
 
         /** @type {ShaderManager} */
         this._shaderManager = new ShaderManager(gl);
+        // Nearly every project needs these two. There is plenty of time to compile them until a project has loaded.
+        this._shaderManager.prepareShader(ShaderManager.DRAW_MODE.default, 0);
+        this._shaderManager.prepareShader(ShaderManager.DRAW_MODE.line, 0);
 
         /** @type {any} */
         this._regionId = null;
@@ -298,6 +301,8 @@ class RenderWebGL extends EventEmitter {
 
         if (SpriteBatcher.isSupported(gl)) {
             this.spriteBatcher = new SpriteBatcher(gl);
+            // The first call starts to compile its shader.
+            this.spriteBatcher.isReady();
             this._watchDrawCalls();
         }
 
@@ -681,6 +686,9 @@ class RenderWebGL extends EventEmitter {
      * @returns {!int} the ID for the new skin.
      */
     createPenSkin () {
+        // The project will probably use the pen before the next frame is drawn.
+        this._checkSpriteBatcher();
+
         const skinId = this._nextSkinId++;
         const newSkin = new PenSkin(skinId, this);
         this._allSkins[skinId] = newSkin;
@@ -1169,15 +1177,30 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * Find out if the shaders of the sprite batcher are ready.
+     * @private
+     */
+    _checkSpriteBatcher () {
+        if (this.spriteBatcher !== null) {
+            this.canUseSpriteBatcher = this.spriteBatcher.isReady();
+        }
+    }
+
+    /**
      * Draw all current drawables and present the frame on the canvas.
      */
     draw () {
-        if (!this.dirty) {
-            return;
+        // Even if nothing has to be drawn, so that a project that starts later can use it from the beginning.
+        this._checkSpriteBatcher();
+        if (this.canUseSpriteBatcher && !this.spriteBatcher.isWarm) {
+            this._doExitDrawRegion();
+            this.isDrawing = true;
+            this.spriteBatcher.warmUp();
+            this.isDrawing = false;
         }
 
-        if (this.spriteBatcher !== null) {
-            this.canUseSpriteBatcher = this.spriteBatcher.isReady();
+        if (!this.dirty) {
+            return;
         }
 
         // In case an extension changed something without telling us
@@ -1266,9 +1289,10 @@ class RenderWebGL extends EventEmitter {
                 scale[0] = scale[0] * framebufferWidth / nativeWidth;
                 scale[1] = scale[1] * framebufferHeight / nativeHeight;
             }
-            const texture = skin.getTexture(scale);
+            const part = SpriteBatcher.canUsePart(drawable.enabledEffects) ? skin.getTexturePart(scale) : null;
+            const texture = part === null ? skin.getTexture(scale) : part.texture;
             if (texture) {
-                batcher.addDrawable(drawable, texture, skin.useNearest(scale, drawable), flush);
+                batcher.addDrawable(drawable, texture, skin.useNearest(scale, drawable), flush, part);
             }
         }
         flush();
@@ -2530,7 +2554,10 @@ class RenderWebGL extends EventEmitter {
                 // This can change the silhouette, which touching blocks use. Browsers can also decide to draw a
                 // <canvas> with or without the GPU depending on what happened before, which changes how smooth it is.
                 // So don't wait until the stamp is drawn.
-                stampDrawable.skin.getTexture([scaleX, scaleY]);
+                stampDrawable.skin.prepareTexture(
+                    [scaleX, scaleY],
+                    SpriteBatcher.canUsePart(stampDrawable.enabledEffects)
+                );
             }
             let clip = null;
             if (!stampDrawable.needsConvexHullPoints()) {
