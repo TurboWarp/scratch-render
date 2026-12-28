@@ -328,7 +328,8 @@ class PenSkin extends Skin {
      */
     _linesWereDrawn () {
         this._layer.isValid = false;
-        if (!this._isTrackingLines) this._silhouetteDirty = true;
+        // If something else can draw on the layer, it doesn't have to say where.
+        if (!this._isTrackingLines || !this._canWait()) this._silhouetteDirty = true;
         this._renderer.penLayerChanged = true;
         // Can already be set, but not if nothing told the renderer about this.
         this._renderer._setPenDirty();

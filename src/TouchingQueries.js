@@ -1958,6 +1958,8 @@ class TouchingQueries {
             if (kind === KIND_UNKNOWN || !isUsual(candidate)) return null;
             const bounds = candidate.touchingBounds;
             if (!renderer.allowPrivateSkinAccess && candidate.skin.private) continue;
+            // Only this gets the pixels of new lines.
+            if (candidate.skin instanceof PenSkin) prepareCandidate(candidate);
             group[groupSize++] = candidate;
             if (own.intersects(bounds)) {
                 left = Math.min(left, Math.max(own.left, bounds.left));
