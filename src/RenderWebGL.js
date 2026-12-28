@@ -1038,26 +1038,30 @@ class RenderWebGL extends EventEmitter {
             return;
         }
 
-        this.dirty = true;
         const currentLayerGroup = this._layerGroups[group];
         const startIndex = currentLayerGroup.drawListOffset;
         const endIndex = this._endIndexForKnownLayerGroup(currentLayerGroup);
 
         let oldIndex = startIndex;
-        while (oldIndex < endIndex) {
-            if (this._drawList[oldIndex] === drawableID) {
-                break;
+        if (order === -Infinity) {
+            // When all sprites go to the back one after another, then the one that moves is at the other end.
+            oldIndex = endIndex - 1;
+            while (oldIndex >= startIndex && this._drawList[oldIndex] !== drawableID) oldIndex--;
+            if (oldIndex < startIndex) oldIndex = endIndex;
+        } else {
+            while (oldIndex < endIndex) {
+                if (this._drawList[oldIndex] === drawableID) {
+                    break;
+                }
+                oldIndex++;
             }
-            oldIndex++;
         }
 
         if (oldIndex < endIndex) {
-            // Remove drawable from the list.
             if (order === 0) {
                 return oldIndex;
             }
 
-            const _ = this._drawList.splice(oldIndex, 1)[0];
             // Determine new index.
             let newIndex = order;
             if (optIsRelative) {
@@ -1070,8 +1074,12 @@ class RenderWebGL extends EventEmitter {
 
             newIndex = Math.min(newIndex, endIndex);
 
-            // Insert at new index.
-            this._drawList.splice(newIndex, 0, drawableID);
+            // Many sprites go to the front or back all the time. Often nothing has to be drawn again.
+            if (Math.min(newIndex, this._drawList.length - 1) !== oldIndex) {
+                this._drawList.splice(oldIndex, 1);
+                this._drawList.splice(newIndex, 0, drawableID);
+                this.dirty = true;
+            }
             return newIndex;
         }
 
