@@ -67,7 +67,7 @@ test('only draws SVGs that nothing has drawn, while there is time', () => {
     const {step, drawn, state, skins} = setup(5);
     state.isDone = true;
     skins[0]._largestMIPScale = 1;
-    skins[1] = null;
+    skins[1]._svgImage.naturalWidth = 0;
     skins[2]._svgImageLoaded = false;
     skins[3]._size = [0, 0];
     state.time = 1;
@@ -89,6 +89,15 @@ test('waits for images that are loading', () => {
     skins[1]._svgImage.complete = true;
     while (step());
     assert.deepEqual(drawn, [0, 1, 2]);
+});
+
+test('starts with gradients', () => {
+    const {drawn, state, skins, gl} = setup(5);
+    state.isDone = true;
+    skins[2].hasGradients = skins[4].hasGradients = true;
+    const preparer = new SkinPreparer({gl, _allSkins: skins});
+    while (preparer.continue({timeRemaining: () => 50}));
+    assert.deepEqual(drawn, [2, 4, 0, 1, 3]);
 });
 
 test('does nothing with WebGL 1', () => {

@@ -25,7 +25,14 @@ class SkinPreparer {
     /** @param {RenderWebGL} renderer The renderer */
     constructor (renderer) {
         this._renderer = renderer;
-        /** ID of the next skin to look at */
+        const skins = renderer._allSkins.filter(skin => skin instanceof SVGSkin);
+        /**
+         * What to draw, in order. Gradients need the most time. Most projects only have a few of them, but some have
+         * hundreds of letters.
+         * @type {Array<SVGSkin>}
+         */
+        this._skins = [...skins.filter(skin => skin.hasGradients), ...skins.filter(skin => !skin.hasGradients)];
+        /** Index of the next one */
         this._nextSkin = 0;
         /** @type {CanvasRenderingContext2D|null} */
         this._context = null;
@@ -61,17 +68,15 @@ class SkinPreparer {
         }
 
         this._startTime = performance.now();
-        const skins = this._renderer._allSkins;
+        const skins = this._skins;
         let drawn = 0;
         while (drawn < this._count && this._nextSkin < skins.length && deadline.timeRemaining() > MINIMUM_TIME) {
             const skin = skins[this._nextSkin];
-            if (skin instanceof SVGSkin) {
-                // Try again later.
-                if (skin.isLoading()) break;
-                if (skin.needsPreparation()) {
-                    this._draw(skin);
-                    drawn++;
-                }
+            // Try again later.
+            if (skin.isLoading()) break;
+            if (skin.needsPreparation()) {
+                this._draw(skin);
+                drawn++;
             }
             this._nextSkin++;
         }
