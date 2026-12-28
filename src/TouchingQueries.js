@@ -142,7 +142,7 @@ const MAX_LOOK_AHEAD = 64;
 const MAX_LOOK_AHEAD_AREA = 64;
 
 /** How many groups of drawables to remember a Mask for */
-const MAX_MASKS = 6;
+const MAX_MASKS = 12;
 
 // Values in Mask#pixels, along with UNKNOWN
 const EMPTY = 1;
@@ -1052,6 +1052,8 @@ class Mask {
         this._firstRow = Infinity;
         this._lastRow = -1;
         this.lastUse = 0;
+        /** A new number each time that it forgets everything */
+        this.version = 0;
     }
 
     /**
@@ -1096,6 +1098,7 @@ class Mask {
             }
         }
         if (isSame) return;
+        this.version++;
         if (this.width !== width || this.height !== height) {
             this.pixels = new Uint8Array(width * height);
         } else if (this._firstRow <= this._lastRow) {
@@ -1107,6 +1110,16 @@ class Mask {
         this.height = height;
         this._firstRow = Infinity;
         this._lastRow = -1;
+    }
+
+    /**
+     * @returns {Rectangle} look() is never FULL outside of this.
+     */
+    getBounds () {
+        const result = new Rectangle();
+        result.initFromBounds(Infinity, -Infinity, Infinity, -Infinity);
+        for (const {touchingBounds} of this.drawables) Rectangle.union(result, touchingBounds, result);
+        return result;
     }
 
     /**
@@ -1235,6 +1248,11 @@ class TouchingQueries {
         this._masks = [];
         /** @type {Drawable[]} */
         this._group = [];
+        // What the last question about touching drawables used
+        /** @type {Drawable|null} */
+        this._maskDrawable = null;
+        /** @type {Mask|null} */
+        this._lastMask = null;
 
         this._pixels = new Uint8Array(0);
         this._pixels32 = new Uint32Array(0);
@@ -1715,6 +1733,21 @@ class TouchingQueries {
     }
 
     /**
+     * Get what is needed to answer more questions about whether a drawable is touching the same others, even after it
+     * moves.
+     * @param {Drawable} drawable The last question was about it, and called isTouchingDrawables().
+     * @returns {{shape: Shape, mask: Mask}|null} null if that isn't possible
+     */
+    getMaskState (drawable) {
+        const shape = getShape(drawable);
+        if (
+            this._lastMask === null || this._maskDrawable !== drawable ||
+            !shape.isPrepared() || !shape.isSimple || shape.silhouetteVersion !== drawable.skin._silhouette.version
+        ) return null;
+        return {shape, mask: this._lastMask};
+    }
+
+    /**
      * Same as Drawable#getFastBounds
      * @param {Drawable} drawable
      * @returns {Rectangle} A new one
@@ -1739,6 +1772,7 @@ class TouchingQueries {
         const renderer = this._renderer;
         const all = renderer._allDrawables;
         const drawable = all[drawableID];
+        this._lastMask = null;
         if (!drawable._visible) return false;
         this._startQuestion();
         if (drawable.skin && !isUsual(drawable)) return null;
@@ -1782,6 +1816,10 @@ class TouchingQueries {
         const isLarge = (right - left + 1) * (top - bottom + 1) > group.length;
         const mask = isLarge ? this._getMask(group) : null;
         const canRemember = mask !== null && mask.use(left, right, bottom, top);
+        if (canRemember) {
+            this._maskDrawable = drawable;
+            this._lastMask = mask;
+        }
         for (let y = bottom; y <= top; y++) {
             const start = canRemember ? ((y - mask.bottom) * mask.width) - mask.left : 0;
             for (let x = left; x <= right; x++) {

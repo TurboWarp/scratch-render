@@ -286,6 +286,37 @@ const randomQuestion = int => {
 RenderWebGL.prototype.isTouchingColorSlow = RenderWebGL.prototype._isTouchingColorSlow;
 RenderWebGL.prototype.isTouchingDrawablesSlow = RenderWebGL.prototype._isTouchingDrawablesSlow;
 
+/**
+ * Add random skins and drawables.
+ * @param {number} seed
+ * @param {function(number): number} int
+ * @param {function(function(TestRenderer): void): void} both Runs something for each renderer
+ */
+const fillStage = (seed, int, both) => {
+    for (let i = 3 + int(4); i > 0; i--) {
+        const width = 1 + int(int(3) ? 60 : 4);
+        const height = 1 + int(int(3) ? 50 : 4);
+        const pixels = [];
+        const first = COLORS[int(COLORS.length)];
+        const second = COLORS[int(COLORS.length)];
+        const kind = int(4);
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                const isInside = kind === 0 || Math.hypot(x - (width / 2), y - (height / 2)) < width / 2;
+                const alpha = isInside ? [255, 255, 255, 128][kind] : 0;
+                pixels.push(...(x % (3 + kind) ? first : second), kind === 2 && int(20) === 0 ? 100 : alpha);
+            }
+        }
+        const SkinClass = seed % 10 === 0 && i === 1 ? MockSkin : BitmapSkin;
+        both(renderer => renderer.addSkin(width, height, pixels, SkinClass));
+    }
+    for (let i = 2 + int(6); i > 0; i--) {
+        both(renderer => {
+            renderer.addDrawable().skin = renderer._allSkins[(i * seed) % renderer._allSkins.length];
+        });
+    }
+};
+
 test('same answers as the slow functions', () => {
     const counts = {true: 0, false: 0};
     let gpuQuestions = 0;
@@ -297,28 +328,7 @@ test('same answers as the slow functions', () => {
             func(quick);
             func(slow);
         };
-        for (let i = 3 + int(4); i > 0; i--) {
-            const width = 1 + int(int(3) ? 60 : 4);
-            const height = 1 + int(int(3) ? 50 : 4);
-            const pixels = [];
-            const first = COLORS[int(COLORS.length)];
-            const second = COLORS[int(COLORS.length)];
-            const kind = int(4);
-            for (let y = 0; y < height; y++) {
-                for (let x = 0; x < width; x++) {
-                    const isInside = kind === 0 || Math.hypot(x - (width / 2), y - (height / 2)) < width / 2;
-                    const alpha = isInside ? [255, 255, 255, 128][kind] : 0;
-                    pixels.push(...(x % (3 + kind) ? first : second), kind === 2 && int(20) === 0 ? 100 : alpha);
-                }
-            }
-            const SkinClass = seed % 10 === 0 && i === 1 ? MockSkin : BitmapSkin;
-            both(renderer => renderer.addSkin(width, height, pixels, SkinClass));
-        }
-        for (let i = 2 + int(6); i > 0; i--) {
-            both(renderer => {
-                renderer.addDrawable().skin = renderer._allSkins[(i * seed) % renderer._allSkins.length];
-            });
-        }
+        fillStage(seed, int, both);
         for (let step = 0; step < 150; step++) {
             for (let i = int(3); i > 0; i--) both(randomChange(int));
             for (let i = 0; i < slow._allDrawables.length; i++) {
@@ -367,6 +377,71 @@ const setupListener = () => {
     };
     return {renderer, small, large, ask, isValid: () => isValid};
 };
+
+test('masks have the same answers after the drawable moves', () => {
+    let questions = 0;
+    let touching = 0;
+    for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed++) {
+        const int = createRandom(seed);
+        const renderer = TestRenderer.create();
+        fillStage(seed, int, func => func(renderer));
+        let state = 0;
+        renderer.setTouchingListener({
+            forget: () => {
+                state++;
+            }
+        }, length => new Uint16Array(length));
+        const count = renderer._allDrawables.length;
+        for (let i = 0; i < 40; i++) {
+            const own = int(count);
+            const drawable = renderer._allDrawables[own];
+            const others = [int(count), int(count), int(count)].slice(int(3)).filter(id => id !== own);
+            if (int(2)) {
+                randomChange(int)(renderer);
+                renderer.noteForeignCode();
+            }
+            renderer.isTouchingDrawables(own, others);
+            const result = renderer.offscreenTouching ? null : renderer.getTouchingMask(own);
+            if (result === null) continue;
+            const {shape, mask} = result;
+            const bounds = mask.getBounds();
+            const {version} = mask;
+            for (let j = 0; j < 5; j++) {
+                drawable.updatePosition([int(140) - 70 + (int(3) / 3), int(110) - 55]);
+                const before = state;
+                const expected = renderer._isTouchingDrawablesSlow(own, others);
+                shape.prepare();
+                const place = {};
+                shape.getBounds(place);
+                const clamp = (value, edge) => Math.max(-edge, Math.min(edge, value));
+                const left = Math.floor(clamp(place.left, 60));
+                const right = Math.ceil(clamp(place.right, 60));
+                const bottom = Math.floor(clamp(place.bottom, 45));
+                const top = Math.ceil(clamp(place.top, 45));
+                let answer = false;
+                for (let y = bottom; y <= top && left !== right && bottom !== top; y++) {
+                    for (let x = left; x <= right; x++) {
+                        const pixel = mask.look(x, y);
+                        if (pixel === 1 || !shape.isTouching(x, y)) continue;
+                        if (pixel === 2) {
+                            answer = true;
+                            assert.ok(x >= bounds.left && x <= bounds.right && y >= bounds.bottom && y <= bounds.top);
+                        } else if (answer === false) {
+                            answer = null;
+                        }
+                    }
+                }
+                if (answer !== null) assert.equal(answer, expected, `seed ${seed}, step ${i}`);
+                // Looking at pixels isn't a change.
+                assert.equal(state, before);
+                assert.equal(mask.version, version);
+                questions++;
+                if (answer) touching++;
+            }
+        }
+    }
+    assert.ok(questions > SEEDS * 5 && touching > questions / 20, `${touching} of ${questions}`);
+});
 
 test('settings make listeners forget', () => {
     const {renderer, ask, isValid} = setupListener();

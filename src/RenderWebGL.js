@@ -919,6 +919,7 @@ class RenderWebGL extends EventEmitter {
     }
     set allowPrivateSkinAccess (allowPrivateSkinAccess) {
         this._allowPrivateSkinAccess = allowPrivateSkinAccess;
+        if (this.touchingListener) this.touchingListener.forget();
         this._noteChange();
     }
 
@@ -1554,6 +1555,17 @@ class RenderWebGL extends EventEmitter {
             this._debugCanvas || this.isTouchingColor !== originals.isTouchingColor || !this._hasUsualTouching()
         ) return null;
         return this._touchingQueries.getState(this._allDrawables[drawableID]);
+    }
+
+    /**
+     * @param {number} drawableID isTouchingDrawables() was just called for it.
+     * @returns {object|null} See TouchingQueries#getMaskState. null if only isTouchingDrawables() can answer other
+     * questions. Until the touching listener has to forget, look() of the mask can be called for any pixel of the stage as
+     * long as its version stays the same: 1 is nothing, 2 is something, and 3 means that only isTouchingDrawables() knows.
+     */
+    getTouchingMask (drawableID) {
+        if (this.isTouchingDrawables !== originals.isTouchingDrawables || !this._hasUsualTouching()) return null;
+        return this._touchingQueries.getMaskState(this._allDrawables[drawableID]);
     }
 
     _getMaxPixelsForCPU () {
