@@ -235,6 +235,9 @@ class RenderWebGL extends EventEmitter {
 
         /** @type {ShaderManager} */
         this._shaderManager = new ShaderManager(gl);
+        // Nearly every project needs these two. There is plenty of time to compile them until a project has loaded.
+        this._shaderManager.prepareShader(ShaderManager.DRAW_MODE.default, 0);
+        this._shaderManager.prepareShader(ShaderManager.DRAW_MODE.line, 0);
 
         /** @type {any} */
         this._regionId = null;
@@ -298,6 +301,8 @@ class RenderWebGL extends EventEmitter {
 
         if (SpriteBatcher.isSupported(gl)) {
             this.spriteBatcher = new SpriteBatcher(gl);
+            // The first call starts to compile its shader.
+            this.spriteBatcher.isReady();
             this._watchDrawCalls();
         }
 

@@ -20,6 +20,38 @@ class ShaderManager {
                 this._shaderCache[modeName] = [];
             }
         }
+
+        /**
+         * Programs that prepareShader() has started, by draw mode and effects.
+         * @type {Map<string, WebGLProgram>}
+         * @private
+         */
+        this._preparedPrograms = new Map();
+    }
+
+    /**
+     * Start to compile a shader that will probably be used soon. This does not wait for the result, so the browser can do
+     * the work at the same time as other things.
+     * @param {ShaderManager.DRAW_MODE} drawMode Draw normally, silhouette, etc.
+     * @param {int} effectBits Bitmask representing the enabled effects.
+     */
+    prepareShader (drawMode, effectBits) {
+        const key = `${drawMode} ${effectBits}`;
+        if (this._shaderCache[drawMode][effectBits] || this._preparedPrograms.has(key)) return;
+        const gl = this._gl;
+        const program = gl.createProgram();
+        const [vertex, fragment] = this._getSource(drawMode, effectBits);
+        for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            gl.attachShader(program, shader);
+            // It is deleted together with the program.
+            gl.deleteShader(shader);
+        }
+        // Don't ask for any result here because that would wait for it.
+        gl.linkProgram(program);
+        this._preparedPrograms.set(key, program);
     }
 
     /**
@@ -43,13 +75,12 @@ class ShaderManager {
     }
 
     /**
-     * Build the shader for a particular set of active effects.
      * @param {ShaderManager.DRAW_MODE} drawMode Draw normally, silhouette, etc.
      * @param {int} effectBits Bitmask representing the enabled effects.
-     * @returns {ProgramInfo} The new shader's program info.
+     * @returns {string[]} Source of the vertex shader and the fragment shader
      * @private
      */
-    _buildShader (drawMode, effectBits) {
+    _getSource (drawMode, effectBits) {
         const numEffects = ShaderManager.EFFECTS.length;
 
         const defines = [
@@ -63,8 +94,31 @@ class ShaderManager {
 
         const definesText = `${defines.join('\n')}\n`;
 
-        const vsFullText = definesText + require('./shaders/sprite.vert?raw');
-        const fsFullText = definesText + require('./shaders/sprite.frag?raw');
+        return [
+            definesText + require('./shaders/sprite.vert?raw'),
+            definesText + require('./shaders/sprite.frag?raw')
+        ];
+    }
+
+    /**
+     * Build the shader for a particular set of active effects.
+     * @param {ShaderManager.DRAW_MODE} drawMode Draw normally, silhouette, etc.
+     * @param {int} effectBits Bitmask representing the enabled effects.
+     * @returns {ProgramInfo} The new shader's program info.
+     * @private
+     */
+    _buildShader (drawMode, effectBits) {
+        const key = `${drawMode} ${effectBits}`;
+        const prepared = this._preparedPrograms.get(key);
+        if (prepared) {
+            this._preparedPrograms.delete(key);
+            // This waits if the browser isn't done yet.
+            if (this._gl.getProgramParameter(prepared, this._gl.LINK_STATUS)) {
+                return twgl.createProgramInfoFromProgram(this._gl, prepared);
+            }
+            // Try again to find out what is wrong.
+            this._gl.deleteProgram(prepared);
+        }
 
         let errorMessage = null;
         const onError = newError => {
@@ -77,7 +131,7 @@ class ShaderManager {
             errorMessage = match ? match[1].trim() : newError;
         };
 
-        const program = twgl.createProgramInfo(this._gl, [vsFullText, fsFullText], null, null, onError);
+        const program = twgl.createProgramInfo(this._gl, this._getSource(drawMode, effectBits), null, null, onError);
         if (!program) {
             throw new Error(`Failed to compile shader (mode ${drawMode}, effects ${effectBits}): ${errorMessage}`);
         }
