@@ -2342,6 +2342,29 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * @returns {boolean} false if an extension replaced something that getBounds uses.
+     */
+    hasNormalBounds () {
+        return this.getBounds === originalGetBounds && Drawable.hasNormalBounds();
+    }
+
+    /**
+     * Get what the box from {@link RenderWebGL#getBounds} is made from, so that something else can calculate it after the
+     * drawable moves, turns, or changes its size. onHullChanged() of its fenceReachListener is called when this is outdated.
+     * @param {int} drawableID The ID of the Drawable
+     * @returns {Array<Array<number>>|null} The convex hull as [[x, y], ...] in pixels of the skin. Another array each time it
+     * changes. null if it isn't known or if something is unusual.
+     */
+    getHull (drawableID) {
+        const drawable = this._allDrawables[drawableID];
+        if (
+            !this.hasNormalBounds() || this._debugCanvas ||
+            !drawable || !drawable.skin || drawable.needsConvexHullPoints() || !TouchingQueries.isUsual(drawable)
+        ) return null;
+        return drawable._convexHullPoints;
+    }
+
+    /**
      * Like setting dirty to true, but only for things that change nothing except the pen layer.
      * @private
      */
@@ -3072,6 +3095,7 @@ RenderWebGL.prototype.canHazPixels = RenderWebGL.prototype.extractDrawableScreen
 
 // See hasNormalFencing and canDrawPenLines
 const originalGetFencedPosition = RenderWebGL.prototype.getFencedPositionOfDrawable;
+const originalGetBounds = RenderWebGL.prototype.getBounds;
 const originalPenLine = RenderWebGL.prototype.penLine;
 const originalPenPoint = RenderWebGL.prototype.penPoint;
 const originalPenStamp = RenderWebGL.prototype.penStamp;

@@ -368,6 +368,13 @@ class Drawable {
         }
     }
 
+    _hullChanged () {
+        const listener = this.fenceReachListener;
+        if (listener !== null && listener.onHullChanged) {
+            listener.onHullChanged();
+        }
+    }
+
     _fenceReachChanged () {
         if (this.fenceReachListener !== null) {
             this.fenceReachListener.onFenceReachChanged();
@@ -692,6 +699,7 @@ class Drawable {
         this.stateVersion++;
         this._shapeChanged();
         this._convexHullDirty = true;
+        this._hullChanged();
     }
 
     /**
@@ -707,6 +715,7 @@ class Drawable {
         this._convexHullPoints = points;
         this._convexHullDirty = false;
         this._stampChanged();
+        this._hullChanged();
 
         // Re-create the "transformed hull points" array.
         // We only do this when the hull points change to avoid unnecessary allocations and GC.
@@ -920,6 +929,13 @@ class Drawable {
     }
 
     /**
+     * @returns {boolean} false if an extension replaced something that decides what the bounds of drawables are.
+     */
+    static hasNormalBounds () {
+        return BOUNDS_FUNCTIONS.every(name => Drawable.prototype[name] === originalBounds[name]);
+    }
+
+    /**
      * Calculate a color to represent the given ID number. At least one component of
      * the resulting color will be non-zero if the ID is not RenderConstants.ID_NONE.
      * @param {int} id The ID to convert.
@@ -981,5 +997,12 @@ class Drawable {
         return EffectTransform.transformColor(drawable, textColor, effectMask);
     }
 }
+
+// See hasNormalBounds
+const BOUNDS_FUNCTIONS = [
+    'getBounds', 'getFastBounds', 'getAABB', 'needsConvexHullPoints', '_calculateTransform', '_updateSkinScale',
+    '_getTransformedHullPoints'
+];
+const originalBounds = Object.fromEntries(BOUNDS_FUNCTIONS.map(name => [name, Drawable.prototype[name]]));
 
 module.exports = Drawable;
