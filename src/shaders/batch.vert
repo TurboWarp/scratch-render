@@ -10,7 +10,7 @@ layout(location = 1) in vec4 a_shape;
 layout(location = 2) in vec4 a_info;
 layout(location = 3) in vec4 a_look;
 layout(location = 4) in vec4 a_distortion;
-layout(location = 5) in vec2 a_skinSize;
+layout(location = 5) in vec4 a_skinPart;
 layout(location = 6) in vec4 a_part;
 layout(location = 7) in vec4 a_clip;
 
@@ -18,7 +18,7 @@ out vec2 v_texCoord;
 flat out vec4 v_info;
 flat out vec4 v_look;
 flat out vec4 v_distortion;
-flat out vec2 v_skinSize;
+flat out vec4 v_skinPart;
 flat out vec4 v_clip;
 
 const float epsilon = 1e-3;
@@ -27,7 +27,7 @@ void main() {
 	v_info = a_info;
 	v_look = a_look;
 	v_distortion = a_distortion;
-	v_skinSize = a_skinSize;
+	v_skinPart = a_skinPart;
 	v_clip = a_clip;
 
 	#ifdef ENABLE_lines
@@ -64,7 +64,7 @@ void main() {
 		);
 		position = vec2(0.5 - v_texCoord.x, v_texCoord.y - 0.5);
 		if ((int(a_info.w) & 256) != 0) { // EFFECT_PART_TEXTURE
-			v_texCoord = (v_texCoord - a_distortion.xy) * a_distortion.zw;
+			v_texCoord = (v_texCoord - a_skinPart.xy) * a_skinPart.zw;
 		}
 	}
 

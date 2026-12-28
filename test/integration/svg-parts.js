@@ -94,6 +94,10 @@ const runSVGParts = async Renderer => {
             [-150, 120, [-60.5, 12.25], {ghost: 20}],
             [-270, 180, [20, 10], {color: 40, brightness: -20, ghost: 30}],
             [200, 90, [0, 0], {fisheye: 50}],
+            [150, 70, [10, 20], {fisheye: -60, whirl: 90}],
+            [100, 90, [0, 0], {whirl: 300, ghost: 40}],
+            [120, 90, [-130, 30], {fisheye: 300}],
+            [150, 90, [0, 0], {mosaic: 20}],
             [160, 45, [0, 0], {pixelate: 30, color: 90}],
             [130, 100, [-20, 30], {}, true]
         ]) {

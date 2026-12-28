@@ -26,13 +26,13 @@ const MAX_INSTANCES = 16384;
 
 /**
  * Things that are rare have a buffer of their own which is only used if something needs it:
- * - a_distortion: fisheye, whirl, pixelate, mosaic, or which part of the skin the texture has
- * - a_skinSize: width and height of the skin
+ * - a_distortion: fisheye, whirl, pixelate, mosaic
+ * - a_skinPart: which part of the skin the texture has. For the pixelate effect, width and height of the whole skin
  * - a_part: the part of the skin that has to be drawn as left, top, right, bottom in texture coordinates
  * - a_clip: nothing outside of this is drawn: left, bottom, right, top in pixels
  * Only instances that need them have valid values.
  */
-const DISTORTION_FLOATS = 14;
+const DISTORTION_FLOATS = 16;
 const DISTORTION_BYTES = DISTORTION_FLOATS * 4;
 
 /** Effects in a_info. The shader has the same numbers. */
@@ -47,10 +47,12 @@ const EFFECT_PART = 64;
 /** Not an effect: a_clip is used. */
 const EFFECT_CLIP = 128;
 /**
- * Not an effect: the texture only has a part of the skin. a_distortion has the values of {@link TexturePart}. Always used
- * together with EFFECT_PART and never with effects that change the shape.
+ * Not an effect: the texture only has a part of the skin. a_skinPart has the values of {@link TexturePart}. Always used
+ * together with EFFECT_PART. The first one is for sprites without effects that change the shape, and the other one for
+ * sprites with them.
  */
 const EFFECT_PART_TEXTURE = 256;
+const EFFECT_PART_TEXTURE_DISTORTED = 512;
 
 /** If at least this many pixels are covered, it can be worth to find out which part of the skin is visible. */
 const LARGE_AREA = 20000;
@@ -239,7 +241,8 @@ class SpriteBatcher {
      * @returns {boolean} true if the result of Skin#getTexturePart can be used
      */
     static canUsePart (effects) {
-        return (effects & SHAPE_MASK) === 0;
+        // The pixelate and mosaic effects would need more calculations in the shader.
+        return (effects & (PIXELATE_MASK | MOSAIC_MASK)) === 0;
     }
 
     /**
@@ -363,12 +366,14 @@ class SpriteBatcher {
                 __scale[0] = scaleX * penWidth / stageWidth;
                 __scale[1] = scaleY * penHeight / stageHeight;
             }
-            const texturePart = skin.hasTextureParts && (effects & SHAPE_MASK) === 0 ?
+            const texturePart = skin.hasTextureParts && SpriteBatcher.canUsePart(effects) ?
                 skin.getTexturePart(__scale) : null;
             const texture = texturePart === null ? skin.getTexture(__scale) : texturePart.texture;
             if (!texture) continue;
             if (texturePart !== null) {
-                this._findPart(skin, scaledWidth, scaledHeight);
+                this._findPart(
+                    skin, scaledWidth, scaledHeight, effects, f32[word + FIELDS.FISHEYE], f32[word + FIELDS.WHIRL]
+                );
                 hasPart = true;
             }
             __stamped.enabledEffects = effects;
@@ -394,15 +399,11 @@ class SpriteBatcher {
             if (hasPart) {
                 instances[index + 7] += EFFECT_PART;
                 this._setPart(__part);
-                if (texturePart !== null) {
-                    instances[index + 7] += EFFECT_PART_TEXTURE;
-                    this._setTexturePart(texturePart);
-                }
             }
             if (f32[word + FIELDS.CLIP_LEFT] < f32[word + FIELDS.CLIP_RIGHT]) {
                 instances[index + 7] += EFFECT_CLIP;
                 this._features |= FEATURE_CLIP;
-                const clipIndex = this._useDistortions() + 10;
+                const clipIndex = this._useDistortions() + 12;
                 for (let j = 0; j < 4; j++) {
                     this._distortions[clipIndex + j] = f32[word + FIELDS.CLIP_LEFT + j];
                 }
@@ -418,6 +419,9 @@ class SpriteBatcher {
                     f32[word + FIELDS.MOSAIC],
                     size
                 );
+            }
+            if (texturePart !== null) {
+                this._setTexturePart(texturePart, effects, index);
             }
         }
 
@@ -446,7 +450,7 @@ class SpriteBatcher {
     _setPart (part) {
         const index = this._useDistortions();
         for (let i = 0; i < 4; i++) {
-            this._distortions[index + 6 + i] = part[i];
+            this._distortions[index + 8 + i] = part[i];
         }
     }
 
@@ -455,21 +459,33 @@ class SpriteBatcher {
      * @param {Skin} skin The skin
      * @param {number} width Its width on the stage. Can be negative.
      * @param {number} height Its height on the stage. Can be negative.
+     * @param {number} effects Bitmask of ShaderManager.EFFECT_INFO
+     * @param {number} fisheye As in Drawable#_uniforms, if it is in effects
+     * @param {number} whirl See above
      * @private
      */
-    _findPart (skin, width, height) {
+    _findPart (skin, width, height, effects, fisheye, whirl) {
         // The box is known because the texture was made with it.
-        const box = skin._visibleBox;
-        distortBox(box, 2 / Math.max(1, Math.min(Math.abs(width), Math.abs(height))), 1, 0, __part);
+        distortBox(
+            skin._visibleBox,
+            2 / Math.max(1, Math.min(Math.abs(width), Math.abs(height))),
+            (effects & FISHEYE_MASK) === 0 ? 1 : fisheye,
+            (effects & WHIRL_MASK) === 0 ? 0 : whirl,
+            __part
+        );
     }
 
     /**
-     * The texture of the last instance only has a part of the skin.
+     * The texture of the last instance only has a part of the skin. Call this after {@link _setDistortion}.
      * @param {import('./Skin').TexturePart} part The part
+     * @param {number} effects Bitmask of ShaderManager.EFFECT_INFO
+     * @param {number} instance Index of the last instance in _instances
      * @private
      */
-    _setTexturePart (part) {
-        const index = this._useDistortions();
+    _setTexturePart (part, effects, instance) {
+        this._instances[instance + 7] +=
+            (effects & SHAPE_MASK) === 0 ? EFFECT_PART_TEXTURE : EFFECT_PART_TEXTURE_DISTORTED;
+        const index = this._useDistortions() + 4;
         const distortions = this._distortions;
         distortions[index] = part.left;
         distortions[index + 1] = part.top;
@@ -549,10 +565,11 @@ class SpriteBatcher {
             const skin = drawable.skin;
             const size = skin.size;
             const scale = drawable.scale;
-            this._findPart(skin, size[0] * scale[0] / 100, size[1] * scale[1] / 100);
-            instances[index + 7] += EFFECT_PART + EFFECT_PART_TEXTURE;
+            this._findPart(
+                skin, size[0] * scale[0] / 100, size[1] * scale[1] / 100, effects, uniforms.u_fisheye, uniforms.u_whirl
+            );
+            instances[index + 7] += EFFECT_PART;
             this._setPart(__part);
-            this._setTexturePart(texturePart);
         }
         if ((effects & SHAPE_MASK) !== 0) {
             const bits = getDistortionBits(effects);
@@ -565,6 +582,9 @@ class SpriteBatcher {
                 uniforms.u_mosaic,
                 drawable.skin.size
             );
+        }
+        if (texturePart !== null) {
+            this._setTexturePart(texturePart, effects, index);
         }
     }
 
@@ -770,9 +790,9 @@ class SpriteBatcher {
                 const distortionOffset = start * DISTORTION_BYTES;
                 gl.bindBuffer(gl.ARRAY_BUFFER, this._distortionBuffer);
                 gl.vertexAttribPointer(4, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset);
-                gl.vertexAttribPointer(5, 2, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 16);
-                gl.vertexAttribPointer(6, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 24);
-                gl.vertexAttribPointer(7, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 40);
+                gl.vertexAttribPointer(5, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 16);
+                gl.vertexAttribPointer(6, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 32);
+                gl.vertexAttribPointer(7, 4, gl.FLOAT, false, DISTORTION_BYTES, distortionOffset + 48);
                 gl.bindBuffer(gl.ARRAY_BUFFER, this._instanceBuffer);
             }
             const offset = start * INSTANCE_BYTES;

@@ -7,7 +7,7 @@ in vec2 v_texCoord;
 flat in vec4 v_info;
 flat in vec4 v_look;
 flat in vec4 v_distortion;
-flat in vec2 v_skinSize;
+flat in vec4 v_skinPart;
 flat in highp vec4 v_clip;
 
 out vec4 fragColor;
@@ -58,7 +58,7 @@ vec2 distort(int effects, vec2 texcoord0)
 
 	#ifdef ENABLE_pixelate
 	if ((effects & 16) != 0) {
-		vec2 pixelTexelSize = v_skinSize / v_distortion.z;
+		vec2 pixelTexelSize = v_skinPart.xy / v_distortion.z;
 		texcoord0 = (floor(texcoord0 * pixelTexelSize) + kCenter) / pixelTexelSize;
 	}
 	#endif // ENABLE_pixelate
@@ -89,6 +89,12 @@ vec2 distort(int effects, vec2 texcoord0)
 		texcoord0 = kCenter + r * unit * kCenter;
 	}
 	#endif // ENABLE_fisheye
+
+	#if defined(ENABLE_whirl) || defined(ENABLE_fisheye)
+	if ((effects & 512) != 0) { // EFFECT_PART_TEXTURE_DISTORTED
+		texcoord0 = (texcoord0 - v_skinPart.xy) * v_skinPart.zw;
+	}
+	#endif
 
 	return texcoord0;
 }
