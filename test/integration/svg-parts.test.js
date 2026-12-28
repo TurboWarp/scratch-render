@@ -9,12 +9,13 @@ describeEachBrowser(context => {
         await context.page.goto(`file://${path.resolve(__dirname, 'index.html')}`);
         const results = await context.page.evaluate(`(${runSVGParts})(render.constructor)`);
         assert.ok(results.length > 0);
-        for (const {name, usedPart, different, largest, errors, sameSilhouette} of results) {
+        for (const {name, usedPart, different, largest, errors, touching, differentAnswers} of results) {
             assert.equal(usedPart, !/^full|fisheye|pixelate/.test(name), name);
             // Rounding
             assert.ok(largest <= 1 && different <= 200, `${name}: ${different} pixels, ${largest}`);
             assert.deepEqual(errors, [0, 0], name);
-            assert.ok(sameSilhouette, name);
+            assert.ok(touching > 0, name);
+            assert.equal(differentAnswers, 0, name);
         }
     });
 });

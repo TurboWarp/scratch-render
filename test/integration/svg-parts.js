@@ -5,8 +5,9 @@
  * normal textures.
  * @param {Function} Renderer RenderWebGL
  * @returns {Promise<Array<{name: string, usedPart: boolean, visible: number, different: number, largest: number,
- * errors: Array<number>, sameSilhouette: boolean}>>} For each scenario: whether it used a part, how many pixels aren't
- * empty, how many pixels are different, the largest difference and whether touching works the same.
+ * errors: Array<number>, touching: number, differentAnswers: number, differentPenAnswers: number}>>} For each scenario:
+ * whether it used a part, how many pixels aren't empty, how many pixels are different, the largest difference, how many
+ * questions about touching had the answer true, and how many answers are different, for the costume and for a stamp of it.
  */
 const runSVGParts = async Renderer => {
     const costumes = {
@@ -36,7 +37,41 @@ const runSVGParts = async Renderer => {
         if (!useParts) skin.getTexturePart = () => null;
         const drawable = renderer.createDrawable('sprite');
         renderer.updateDrawableSkinId(drawable, id);
-        return {renderer, penSkin, drawable, skin};
+
+        // Something small to find out what the costume touches
+        const image = document.createElement('canvas');
+        image.width = image.height = 6;
+        const context = image.getContext('2d');
+        context.fillStyle = 'rgb(0, 0, 250)';
+        context.fillRect(0, 0, 6, 6);
+        const probe = renderer.createDrawable('sprite');
+        renderer.updateDrawableSkinId(probe, renderer.createBitmapSkin(image, 1));
+        renderer.updateDrawablePosition(probe, [1000, 1000]);
+        return {renderer, penSkin, drawable, skin, probe};
+    };
+    /** Colors of the costumes */
+    const COLORS = [[255, 0, 0], [0, 0, 255], [0, 128, 0], [0, 0, 0], [255, 165, 0], [255, 255, 255]];
+    /** Moves the probe everywhere and asks all kinds of questions. */
+    const ask = ({renderer, drawable, probe}, isPen) => {
+        const answers = [];
+        for (let y = -170; y <= 170; y += 20) {
+            for (let x = -230; x <= 230; x += 20) {
+                renderer.updateDrawablePosition(probe, [x, y]);
+                for (const color of COLORS) answers.push(renderer.isTouchingColor(probe, color));
+                answers.push(renderer.isTouchingColor(probe, COLORS[0], [0, 0, 250]));
+                if (isPen) continue;
+                answers.push(renderer.isTouchingDrawables(probe, [drawable]));
+                answers.push(renderer.isTouchingDrawables(drawable, [probe]));
+                answers.push(renderer.isTouchingColor(drawable, [0, 0, 250]));
+                answers.push(renderer.isTouchingColor(drawable, [0, 0, 250], COLORS[0]));
+            }
+        }
+        if (!isPen) {
+            const {left, right, top, bottom} = renderer.getBounds(drawable);
+            answers.push(left, right, top, bottom);
+        }
+        renderer.updateDrawablePosition(probe, [1000, 1000]);
+        return answers;
     };
     const readPixels = (renderer, framebuffer, width, height) => {
         const gl = renderer.gl;
@@ -55,6 +90,8 @@ const runSVGParts = async Renderer => {
             [190, 90, [0, 0]],
             [200, 90, [-120, 40]],
             [350, 33, [40.3, -70.2]],
+            [100, 33, [20, 30], {ghost: 50}],
+            [-150, 120, [-60.5, 12.25], {ghost: 20}],
             [-270, 180, [20, 10], {color: 40, brightness: -20, ghost: 30}],
             [200, 90, [0, 0], {fisheye: 50}],
             [160, 45, [0, 0], {pixelate: 30, color: 90}],
@@ -62,7 +99,8 @@ const runSVGParts = async Renderer => {
         ]) {
             const outputs = [];
             for (const useParts of [false, true]) {
-                const {renderer, penSkin, drawable, skin} = await setup(name, useParts);
+                const context = await setup(name, useParts);
+                const {renderer, penSkin, drawable, skin} = context;
                 renderer.setUseHighQualityRender(quality);
                 if (quality) renderer.resize(960, 720);
                 renderer.updateDrawablePosition(drawable, position);
@@ -72,24 +110,27 @@ const runSVGParts = async Renderer => {
                 renderer._doExitDrawRegion();
                 const layer = renderer._allSkins[penSkin];
                 const stamped = readPixels(renderer, layer.framebufferInfo.framebuffer, ...layer._size);
-                // Only the sprite, without the stamp
+                // Only the stamp, then only the sprite. Its silhouette might not exist yet.
+                renderer.updateDrawableVisible(drawable, false);
+                const penAnswers = ask(context, true);
+                renderer.updateDrawableVisible(drawable, true);
                 renderer.penClear(penSkin);
+                const answers = ask(context, false);
                 renderer.dirty = true;
                 renderer.draw();
                 const {width, height} = renderer.gl.canvas;
                 const drawn = readPixels(renderer, null, width, height);
-                const points = [];
-                for (let x = -200; x <= 200; x += 7) {
-                    for (let y = -150; y <= 150; y += 7) {
-                        points.push(renderer.drawableTouching(
-                            drawable, (x + 240) * width / 480, (180 - y) * height / 360
-                        ));
-                    }
-                }
+                // Again, because the textures exist now
+                answers.push(...ask(context, false), skin._silhouette._width, skin._silhouette._height);
                 outputs.push({
-                    pixels: [stamped, drawn], points, usedPart: skin._parts.some(i => i), error: renderer.gl.getError(),
-                    silhouette: [skin._silhouette._width, skin._silhouette._height]
+                    pixels: [stamped, drawn],
+                    answers,
+                    penAnswers,
+                    usedPart: skin._parts.some(i => i),
+                    error: renderer.gl.getError()
                 });
+                // Browsers only allow a few at once.
+                renderer.gl.getExtension('WEBGL_lose_context').loseContext();
             }
             const [expected, actual] = outputs;
             for (let i = 0; i < 2; i++) {
@@ -114,8 +155,10 @@ const runSVGParts = async Renderer => {
                     different,
                     largest,
                     errors: [expected.error, actual.error],
-                    sameSilhouette: expected.points.join() === actual.points.join() &&
-                        expected.silhouette.join() === actual.silhouette.join()
+                    touching: expected.answers.filter(answer => answer === true).length,
+                    differentAnswers: expected.answers.filter((answer, j) => answer !== actual.answers[j]).length,
+                    differentPenAnswers:
+                        expected.penAnswers.filter((answer, j) => answer !== actual.penAnswers[j]).length
                 });
             }
         }
