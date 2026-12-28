@@ -2373,6 +2373,39 @@ class RenderWebGL extends EventEmitter {
     }
 
     /**
+     * If this is true, isTouchingDrawables() and drawableTouching() are false for drawables whose boxes don't intersect. The
+     * box is the one of the whole skin, which {@link Drawable#getFenceShape} is about. Then the only other thing that a
+     * question does is making textures: at the scale 100 for the drawable that the question is about, and at their own scale
+     * for the others. See {@link RenderWebGL#getTouchingRange}
+     * @returns {boolean} false if an extension replaced something that touching blocks use.
+     */
+    hasNormalTouching () {
+        return (
+            this.isTouchingDrawables === originals.isTouchingDrawables &&
+            this.drawableTouching === originals.drawableTouching &&
+            this.clientSpaceToScratchBounds === originals.clientSpaceToScratchBounds &&
+            !this._debugCanvas && !this.offscreenTouching &&
+            // Otherwise boxes at the edge could be larger than they are.
+            Number.isInteger(this._xRight) && Number.isInteger(this._yTop) &&
+            this._xLeft === -this._xRight && this._yBottom === -this._yTop &&
+            this.hasNormalBounds() && this._hasUsualTouching()
+        );
+    }
+
+    /**
+     * @param {int} drawableID
+     * @returns {Array<number>|null} For which scales of this drawable asking whether something is touching it doesn't make
+     * a new texture: above the first number and up to the second one. null if that isn't known, or if the same can't be
+     * said about questions about this drawable itself, for any scale.
+     */
+    getTouchingRange (drawableID) {
+        const drawable = this._allDrawables[drawableID];
+        const {skin} = drawable;
+        if (!skin || !TouchingQueries.isUsual(drawable) || !skin.hasTexture(100, 100)) return null;
+        return skin.getTextureRange(Math.max(Math.abs(drawable._scale[0]), Math.abs(drawable._scale[1])));
+    }
+
+    /**
      * Like setting dirty to true, but only for things that change nothing except the pen layer.
      * @private
      */
@@ -3112,6 +3145,9 @@ const originalPenStamp = RenderWebGL.prototype.penStamp;
  * Extensions can replace these. See {@link RenderWebGL#canBatchDrawable}.
  */
 const originals = {
+    isTouchingDrawables: RenderWebGL.prototype.isTouchingDrawables,
+    drawableTouching: RenderWebGL.prototype.drawableTouching,
+    clientSpaceToScratchBounds: RenderWebGL.prototype.clientSpaceToScratchBounds,
     isTouchingColor: RenderWebGL.prototype.isTouchingColor,
     isTouchingColorSlow: RenderWebGL.prototype._isTouchingColorSlow,
     isTouchingColorGpuFin: RenderWebGL.prototype._isTouchingColorGpuFin,

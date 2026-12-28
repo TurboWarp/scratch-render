@@ -165,11 +165,14 @@ class Drawable {
          * For those who remember the results of getFenceReach() and getFenceShape(). onFenceReachChanged() is called
          * when both are outdated, onDirectionChanged() when only the shape is. onPositionChanged() is called when it moves,
          * and onStampChanged() when stamps might look different or need a clip rectangle for another reason.
+         * onHullChanged() is about {@link RenderWebGL#getHull}, and onVisibleChanged() is called when it is shown or hidden.
          * @type {{
          *   onFenceReachChanged: function(): void,
          *   onDirectionChanged: function(): void,
          *   onPositionChanged: function(): void,
-         *   onStampChanged: function(): void
+         *   onStampChanged: function(): void,
+         *   onHullChanged: function(): void,
+         *   onVisibleChanged: function(): void
          * }|null}
          */
         this.fenceReachListener = null;
@@ -424,6 +427,10 @@ class Drawable {
             this._renderer.dirty = true;
             this.ownChanges++;
             this.setConvexHullDirty();
+            const listener = this.fenceReachListener;
+            if (listener !== null && listener.onVisibleChanged) {
+                listener.onVisibleChanged();
+            }
         }
     }
 
