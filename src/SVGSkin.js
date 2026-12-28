@@ -49,6 +49,9 @@ class SVGSkin extends Skin {
         /** @type {boolean} */
         this._svgImageLoaded = false;
 
+        /** true if browsers probably need long to draw the image for the first time. See SkinPreparer. */
+        this.hasGradients = false;
+
         /** @type {Array<number>} */
         this._size = [0, 0];
 
@@ -411,6 +414,7 @@ class SVGSkin extends Skin {
     setSVG (svgData, rotationCenter) {
         const svgTag = loadSvgString(svgData);
         const svgText = serializeSvgToString(svgTag, this._renderer.customFonts);
+        this.hasGradients = /<(?:linear|radial)Gradient/.test(svgText);
         this._renderer.flushStampsOfSkin(this);
         // Until the new image has loaded, the silhouette is the one of the old image.
         this._silhouette.drawNow();
