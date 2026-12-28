@@ -8,8 +8,10 @@ const SIZE = 100;
 /** Draw more images at once if the last ones took less time than this (ms). */
 const SHORT_TIME = 20;
 
-/** Never draw more images than this at once. */
-const MAXIMUM_IMAGES = 16;
+/**
+ * Never draw more images than this at once. If the project starts, it has to wait for these, and each one could need long.
+ */
+const MAXIMUM_IMAGES = 4;
 
 /** Stop if there is less time left than this (ms). */
 const MINIMUM_TIME = 5;

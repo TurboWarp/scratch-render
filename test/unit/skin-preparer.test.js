@@ -48,7 +48,7 @@ test('waits for the GPU, then draws more at once', () => {
     state.isDone = true;
     const counts = [];
     while (step()) counts.push(drawn.length);
-    assert.deepEqual(counts, [3, 7, 12]);
+    assert.deepEqual(counts, [3, 7, 11, 12]);
     assert.deepEqual(drawn, [...Array(12).keys()]);
     assert.equal(state.textures, 0);
 });
