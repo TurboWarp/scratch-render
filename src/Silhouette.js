@@ -186,6 +186,16 @@ class Silhouette {
     }
 
     /**
+     * Call this after changing pixels of the image that update() was called with, if it was an ImageData.
+     */
+    noteChangedPixels () {
+        this.version = ++Silhouette.changes;
+        if (this._renderer !== null && this._renderer.touchingListener) {
+            this._renderer.touchingListener.forget();
+        }
+    }
+
+    /**
      * Same as {@link update}, but the image is only drawn when something needs it.
      * @param {number} width Width of the image, at least 1
      * @param {number} height Height of the image, at least 1

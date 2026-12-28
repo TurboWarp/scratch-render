@@ -532,6 +532,19 @@ const prepareCandidate = drawable => {
 };
 
 /**
+ * @param {Drawable} drawable Its skin is a PenSkin.
+ * @returns {boolean} Whether the layer is where it always is in projects without extensions
+ */
+const isPenInPlace = drawable => {
+    const {skin, _position: position, _scale: scale} = drawable;
+    return (
+        position[0] === 0 && position[1] === 0 && scale[0] === 100 && scale[1] === 100 && drawable._direction === 90 &&
+        drawable.enabledEffects === 0 && skin._silhouette._lazyData === null &&
+        skin._rotationCenter[0] === skin.size[0] / 2 && skin._rotationCenter[1] === skin.size[1] / 2
+    );
+};
+
+/**
  * The pixelate effect needs the size of the skin, and the way it gets that also makes a texture with the skin's normal
  * size. If all others are smaller, that is a better silhouette. So the first pixel with this effect that something looks
  * at has an effect on later questions. Not looking at a pixel wouldn't be the same as before.
@@ -587,6 +600,9 @@ class Scene {
 
         /** There is a skin that we don't know. */
         this.isUnknown = false;
+
+        /** The colors are only right in the area that update() was called with, because of pen lines. */
+        this.isOnlyArea = false;
 
         /** @type {Drawable[]} Top first, including the excluded one */
         this.drawables = [];
@@ -648,6 +664,9 @@ class Scene {
 
         /** Goes up when known colors were forgotten */
         this.losses = 0;
+
+        /** See _forget() */
+        this._forgotten = {left: 0, right: 0, bottom: 0, top: 0};
     }
 
     /**
@@ -689,13 +708,15 @@ class Scene {
     /**
      * Call this before using anything else.
      * @param {Drawable} drawable The one that asks
+     * @param {Rectangle|null} [area] If this is given, only use the colors of pixels in there.
      */
-    update (drawable) {
+    update (drawable, area = null) {
         const renderer = this._renderer;
         if (this.codes.length !== this.width * this.height) this.codes = this.allocate(this.width * this.height);
         const excluded = drawable._visible ? drawable : null;
         const ownChanges = excluded === null ? 0 : drawable.ownChanges;
         if (
+            !this.isOnlyArea &&
             this._changes === renderer.changes - ownChanges &&
             this.excluded === excluded &&
             this._silhouetteChanges === Silhouette.changes &&
@@ -707,6 +728,7 @@ class Scene {
 
         this._allowPrivateSkinAccess = renderer.allowPrivateSkinAccess;
         this.isUnknown = false;
+        this.isOnlyArea = false;
         this._updateStage();
 
         const oldExcluded = this.excluded;
@@ -732,7 +754,7 @@ class Scene {
                 }
                 if (!this._allowPrivateSkinAccess && candidate.skin.private) continue;
                 // Draws waiting lines, and gets the pixels if they are different now.
-                if (candidate.skin instanceof PenSkin) prepareCandidate(candidate);
+                if (candidate.skin instanceof PenSkin) this._updatePen(candidate, area);
             }
 
             const isOld = count < oldCount && drawables[count] === candidate;
@@ -749,6 +771,14 @@ class Scene {
                 const {stateVersion} = candidate;
                 const silhouetteVersion = candidate.skin._silhouette.version;
                 if (
+                    isOld && this._stateVersions[count] === stateVersion &&
+                    this._silhouetteVersions[count] !== silhouetteVersion && candidate.skin instanceof PenSkin &&
+                    candidate.skin.silhouetteChange.from === this._silhouetteVersions[count] &&
+                    candidate.skin.silhouetteChange.to === silhouetteVersion
+                ) {
+                    this._silhouetteVersions[count] = silhouetteVersion;
+                    if (isSame) this._forgetArea(candidate.skin.silhouetteChange);
+                } else if (
                     !isOld || this._stateVersions[count] !== stateVersion ||
                     this._silhouetteVersions[count] !== silhouetteVersion
                 ) {
@@ -773,6 +803,30 @@ class Scene {
         // Drawing lines counted as a change
         this._changes = this.isUnknown ? -1 : renderer.changes - ownChanges;
         this._silhouetteChanges = Silhouette.changes;
+    }
+
+    /**
+     * @param {Drawable} drawable Its skin is a PenSkin.
+     * @param {Rectangle|null} area
+     */
+    _updatePen (drawable, area) {
+        const {skin} = drawable;
+        if (area === null || drawable.preparedVersion !== drawable.stateVersion || !isPenInPlace(drawable)) {
+            prepareCandidate(drawable);
+            return;
+        }
+        skin.updateSilhouetteArea(area.left, area.right, area.bottom, area.top);
+        if (skin.hasOutdatedSquares) this.isOnlyArea = true;
+    }
+
+    /**
+     * Call this before using the slow functions for a pixel in the area that update() was called with.
+     * @param {Drawable} drawable
+     */
+    prepareLayer (drawable) {
+        // That pixel is right, and getting all others would take long.
+        if (this.isOnlyArea && drawable.skin instanceof PenSkin && isPenInPlace(drawable)) return;
+        prepareCandidate(drawable);
     }
 
     /** Look at everything again the next time. */
@@ -867,12 +921,24 @@ class Scene {
      * @param {number} index
      */
     _forget (index) {
+        const {outerBounds: outer, _forgotten: area} = this;
+        area.left = outer[index * 4];
+        area.right = outer[(index * 4) + 1];
+        area.bottom = outer[(index * 4) + 2];
+        area.top = outer[(index * 4) + 3];
+        this._forgetArea(area);
+    }
+
+    /**
+     * Forget the colors in an area.
+     * @param {{left: number, right: number, bottom: number, top: number}} area
+     */
+    _forgetArea (area) {
         this.revision++;
-        const {outerBounds: outer} = this;
-        const left = Math.max(this._firstColumn, outer[index * 4] - this.left);
-        const right = Math.min(this._lastColumn, outer[(index * 4) + 1] - this.left);
-        const first = Math.max(this._firstRow, outer[(index * 4) + 2] - this.bottom);
-        const last = Math.min(this._lastRow, outer[(index * 4) + 3] - this.bottom);
+        const left = Math.max(this._firstColumn, area.left - this.left);
+        const right = Math.min(this._lastColumn, area.right - this.left);
+        const first = Math.max(this._firstRow, area.bottom - this.bottom);
+        const last = Math.min(this._lastRow, area.top - this.bottom);
         if (left > right || first > last) return;
         if (
             left === this._firstColumn && right === this._lastColumn && first === this._firstRow && last === this._lastRow
@@ -1080,18 +1146,20 @@ class Scene {
      * @returns {number} Code of the color there + 1, or AMBIGUOUS
      */
     sample (x, y) {
-        const {drawables, bounds, outerBounds: outer, _layersThere: layers} = this;
+        const {drawables, bounds, outerBounds: outer, _layersThere: layers, _near: near} = this;
+        // This also calls look() if that is necessary.
         const quick = this._sampleQuickly(x, y);
         if (quick !== UNKNOWN) return quick;
         __point[0] = x;
         __point[1] = y;
         let count = 0;
-        for (let i = 0; i < drawables.length; i++) {
+        for (let n = 0; n < near.length; n++) {
+            const i = near[n];
             const start = i * 4;
             const drawable = drawables[i];
             if (drawable === this.excluded) continue;
             if (x < outer[start] || x > outer[start + 1] || y < outer[start + 2] || y > outer[start + 3]) continue;
-            prepareCandidate(drawable);
+            this.prepareLayer(drawable);
             if (
                 x >= bounds[start] && x <= bounds[start + 1] && y >= bounds[start + 2] && y <= bounds[start + 3]
             ) {
@@ -1378,13 +1446,13 @@ class TouchingQueries {
         const scene = this._scene;
         let answers = this._answers.length === 0 ? null : this._findAnswers(drawable, mask, isBackground);
         if (answers !== null) {
-            scene.update(drawable);
+            scene.update(drawable, answers.bounds);
             if (!scene.isUsual()) return null;
         } else {
             const shape = this._getOwnShape(drawable);
             if (shape === null) return false;
             if (canChangeSilhouette(drawable)) return null;
-            scene.update(drawable);
+            scene.update(drawable, this._ownBounds);
             if (!scene.isUsual()) return null;
 
             const maxPixels = renderer._getMaxPixelsForCPU();
@@ -1483,7 +1551,7 @@ class TouchingQueries {
      * @returns {number} Code of the color of exactly these drawables there + 1
      */
     _sample (layers, x, y) {
-        for (let i = 0; i < layers.length; i++) prepareCandidate(layers[i].drawable);
+        for (let i = 0; i < layers.length; i++) this._scene.prepareLayer(layers[i].drawable);
         __point[0] = x;
         __point[1] = y;
         return colorCode(this._renderer.sampleColor4b(__point, layers, __color)) + 1;
@@ -1555,6 +1623,7 @@ class TouchingQueries {
      * @param {number} mask
      */
     _lookAhead (shape, left, right, bottom, top, mask) {
+        if (this._scene.isOnlyArea) return;
         const stepX = left - this._lastLeft;
         const stepY = bottom - this._lastBottom;
         if (stepX === 0 && stepY === 0) return;
@@ -1711,7 +1780,7 @@ class TouchingQueries {
             shape.updateMatrix();
             shape.prepare();
             const scene = this._scene;
-            scene.update(drawable);
+            scene.update(drawable, bounds);
             scene.allowSize(shape.isUsual ? shape.size : Infinity);
             const canRemember = scene.use(bounds);
             const {codes, width} = scene;
@@ -1810,6 +1879,8 @@ class TouchingQueries {
             !shape.isPrepared() || !shape.isSimple || shape.silhouetteVersion !== drawable.skin._silhouette.version
         ) return null;
         const scene = this._scene;
+        // Another question would need to look at the pen layer again.
+        if (scene.isOnlyArea) return null;
         scene.update(drawable);
         if (!scene.isUsual()) return null;
         const maxPixels = renderer._getMaxPixelsForCPU();

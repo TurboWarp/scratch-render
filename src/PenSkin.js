@@ -37,6 +37,12 @@ const PEN_ATTRIBUTE_STRIDE_BYTES = PEN_ATTRIBUTE_STRIDE * 4;
 const MAX_STAMPS = 4096;
 const STAMP_WORDS = StampBuffer.STAMP_BYTES / 4;
 
+/** After this many lines since the last question about colors, stop finding out where they are. */
+const MAX_TRACKED_LINES = 2000;
+
+/** Size of the squares in {@link PenSkin#updateSilhouetteArea}, in Scratch units */
+const SQUARE_SIZE = 16;
+
 class PenSkin extends Skin {
     /**
      * Create a Skin which implements a Scratch pen layer.
@@ -83,6 +89,28 @@ class PenSkin extends Skin {
 
         /** @type {boolean} */
         this._silhouetteDirty = false;
+
+        /**
+         * true if everything that was drawn since the last time that the silhouette was up to date is in _squares, or if
+         * _silhouetteDirty is true.
+         */
+        this._isTrackingLines = false;
+        this._trackedLines = 0;
+
+        /** For each square of the layer: 1 if the silhouette could be outdated there because of lines */
+        this._squares = new Uint8Array(0);
+        this._squareSize = 0;
+        this._squareColumns = 0;
+        this._squareRows = 0;
+
+        /** true if something is in _squares */
+        this.hasOutdatedSquares = false;
+
+        /**
+         * What the last updateSilhouetteArea() that didn't update everything changed. from and to are the versions of
+         * the silhouette before and after that, and the rectangle is in Scratch units.
+         */
+        this.silhouetteChange = {from: -1, to: -1, left: 0, right: 0, bottom: 0, top: 0};
 
         /** @type {Uint8Array} */
         this._silhouettePixels = null;
@@ -291,8 +319,16 @@ class PenSkin extends Skin {
      * Call this after drawing on the layer.
      */
     markLayerChanged () {
-        this._layer.isValid = false;
         this._silhouetteDirty = true;
+        this._linesWereDrawn();
+    }
+
+    /**
+     * Call this after drawing only lines that _trackLines() was called for.
+     */
+    _linesWereDrawn () {
+        this._layer.isValid = false;
+        if (!this._isTrackingLines) this._silhouetteDirty = true;
         this._renderer.penLayerChanged = true;
         // Can already be set, but not if nothing told the renderer about this.
         this._renderer._setPenDirty();
@@ -368,6 +404,7 @@ class PenSkin extends Skin {
         data[index + 7] = -y0;
         data[index + 8] = lineDiffX;
         data[index + 9] = -lineDiffY;
+        if (this._isTrackingLines) this._trackLines(data, index, index + PEN_ATTRIBUTE_STRIDE);
 
         if (iters === 1) {
             this.attribute_index = index + PEN_ATTRIBUTE_STRIDE;
@@ -385,6 +422,7 @@ class PenSkin extends Skin {
      */
     drawLines (lines, start, end) {
         this._renderer.enterDrawRegion(this._lineOnBufferDrawRegionId);
+        if (this._isTrackingLines) this._trackLines(lines, start, end);
 
         if (this.instancedRendering) {
             while (start < end) {
@@ -700,6 +738,7 @@ class PenSkin extends Skin {
             this._renderer.isDrawing = false;
         };
 
+        const onlyLines = stamps.count === 0;
         batcher.addStamps(
             stamps,
             this.attribute_data,
@@ -715,7 +754,11 @@ class PenSkin extends Skin {
         // This is still the current region, but the state isn't the one for lines anymore.
         this._isLineShaderReady = false;
         this._discardWaiting();
-        this.markLayerChanged();
+        if (onlyLines) {
+            this._linesWereDrawn();
+        } else {
+            this.markLayerChanged();
+        }
     }
 
     /**
@@ -837,7 +880,7 @@ class PenSkin extends Skin {
         this._renderer.isDrawing = false;
 
         this.attribute_index = 0;
-        this.markLayerChanged();
+        this._linesWereDrawn();
     }
 
     /**
@@ -996,6 +1039,12 @@ class PenSkin extends Skin {
 
         this._silhouettePixels = new Uint8Array(Math.floor(width * height * 4));
         this._silhouetteImageData = new ImageData(width, height);
+        this._isTrackingLines = false;
+        this._squareSize = Math.max(SQUARE_SIZE, Math.ceil(SQUARE_SIZE * this.renderQuality));
+        this._squareColumns = Math.ceil(width / this._squareSize);
+        this._squareRows = Math.ceil(height / this._squareSize);
+        this._squares = new Uint8Array(this._squareColumns * this._squareRows);
+        this.hasOutdatedSquares = false;
 
         this.markLayerChanged();
     }
@@ -1016,7 +1065,7 @@ class PenSkin extends Skin {
      */
     updateSilhouette () {
         this._drawWaiting();
-        if (this._silhouetteDirty) {
+        if (this._silhouetteDirty || this.hasOutdatedSquares) {
             this._renderer.enterDrawRegion(this._usePenBufferDrawRegionId);
             // Sample the framebuffer's pixels into the silhouette instance
             const gl = this._renderer.gl;
@@ -1030,7 +1079,163 @@ class PenSkin extends Skin {
             this._silhouette.update(this._silhouetteImageData, true /* isPremultiplied */);
 
             this._silhouetteDirty = false;
+            this._forgetSquares();
         }
+    }
+
+    _forgetSquares () {
+        if (this.hasOutdatedSquares) {
+            this._squares.fill(0);
+            this.hasOutdatedSquares = false;
+        }
+    }
+
+    /**
+     * Remember where the silhouette will be outdated because of some lines.
+     * @param {Float32Array} lines - see {@link drawLines}.
+     * @param {number} start - index where the first line starts.
+     * @param {number} end - index where the last line ends.
+     */
+    _trackLines (lines, start, end) {
+        // If everything is outdated anyway, or soon will be, this has no use.
+        if (this._silhouetteDirty || this._isWaiting()) return;
+        this._trackedLines += (end - start) / PEN_ATTRIBUTE_STRIDE;
+        if (this._trackedLines > MAX_TRACKED_LINES) {
+            this._isTrackingLines = false;
+            this._silhouetteDirty = true;
+            return;
+        }
+        const middleX = this._size[0] / 2;
+        const middleY = this._size[1] / 2;
+        for (let i = start; i < end; i += PEN_ATTRIBUTE_STRIDE) {
+            const x = lines[i + 6] + middleX;
+            const y = lines[i + 7] + middleY;
+            const dx = lines[i + 8];
+            const dy = lines[i + 9];
+            // The shader makes edges smooth, and nearly everything about pixels is rounded somewhere.
+            const margin = (lines[i + 4] / 2) + 3;
+            const length = Math.max(Math.abs(dx), Math.abs(dy));
+            if (!(Math.abs(x) + Math.abs(y) + length + margin < 1e5)) {
+                // Also if something isn't a number
+                this._silhouetteDirty = true;
+                return;
+            }
+            // The rectangle around a long diagonal line would be much larger than the line.
+            const parts = dx === 0 || dy === 0 ? 1 : Math.ceil(length / (this._squareSize * 2)) || 1;
+            for (let j = 0; j < parts; j++) {
+                const startX = x + (dx * j / parts);
+                const startY = y + (dy * j / parts);
+                const endX = x + (dx * (j + 1) / parts);
+                const endY = y + (dy * (j + 1) / parts);
+                this._markSquares(
+                    Math.min(startX, endX) - margin, Math.max(startX, endX) + margin,
+                    Math.min(startY, endY) - margin, Math.max(startY, endY) + margin
+                );
+            }
+        }
+    }
+
+    /**
+     * All of these are in pixels of the layer.
+     * @param {number} left
+     * @param {number} right
+     * @param {number} first
+     * @param {number} last
+     */
+    _markSquares (left, right, first, last) {
+        const {_squareSize: size, _squareColumns: columns, _squares: squares} = this;
+        const firstColumn = Math.max(0, Math.floor(left / size));
+        const lastColumn = Math.min(columns - 1, Math.floor(right / size));
+        const firstRow = Math.max(0, Math.floor(first / size));
+        const lastRow = Math.min(this._squareRows - 1, Math.floor(last / size));
+        if (firstColumn > lastColumn || firstRow > lastRow) return;
+        for (let row = firstRow; row <= lastRow; row++) {
+            for (let column = firstColumn; column <= lastColumn; column++) squares[(row * columns) + column] = 1;
+        }
+        this.hasOutdatedSquares = true;
+    }
+
+    /**
+     * Same as updateSilhouette(), but the silhouette can stay outdated outside of an area. Getting pixels from the GPU is
+     * slow, and in many projects sprites draw lines and then ask about colors somewhere else. If something is still
+     * outdated after this, hasOutdatedSquares is true.
+     * @param {number} left - in Scratch units, like the other ones
+     * @param {number} right
+     * @param {number} bottom
+     * @param {number} top
+     */
+    updateSilhouetteArea (left, right, bottom, top) {
+        this._trackedLines = 0;
+        if (!this._isTrackingLines || this._silhouetteDirty || this._isWaiting() || !this._canWait()) {
+            this.updateSilhouette();
+            this._isTrackingLines = this._canWait();
+            return;
+        }
+        if (!this.hasOutdatedSquares) return;
+
+        const {_squareSize: size, _squareColumns: columns, _squareRows: rows, _squares: squares} = this;
+        const [width, height] = this._size;
+        const quality = this.renderQuality;
+        const margin = 3 + (2 * quality);
+        const firstColumn = Math.max(0, Math.floor(((left * quality) + (width / 2) - margin) / size));
+        const lastColumn = Math.min(columns - 1, Math.floor(((right * quality) + (width / 2) + margin) / size));
+        const firstRow = Math.max(0, Math.floor(((height / 2) - (top * quality) - margin) / size));
+        const lastRow = Math.min(rows - 1, Math.floor(((height / 2) - (bottom * quality) + margin) / size));
+        if (Number.isNaN(firstColumn + lastColumn + firstRow + lastRow)) {
+            this.updateSilhouette();
+            return;
+        }
+        let isOutdated = false;
+        for (let row = firstRow; row <= lastRow && !isOutdated; row++) {
+            for (let column = firstColumn; column <= lastColumn; column++) {
+                if (squares[(row * columns) + column] !== 0) {
+                    isOutdated = true;
+                    break;
+                }
+            }
+        }
+        if (!isOutdated) return;
+
+        // Update all squares at once, because there will be questions about the other ones too.
+        let minColumn = Infinity;
+        let maxColumn = -1;
+        let minRow = Infinity;
+        let maxRow = -1;
+        for (let i = 0; i < squares.length; i++) {
+            if (squares[i] === 0) continue;
+            const column = i % columns;
+            const row = (i - column) / columns;
+            if (column < minColumn) minColumn = column;
+            if (column > maxColumn) maxColumn = column;
+            if (row < minRow) minRow = row;
+            maxRow = row;
+        }
+        this._drawWaiting();
+        const firstX = minColumn * size;
+        const firstY = minRow * size;
+        const areaWidth = Math.min(width, (maxColumn + 1) * size) - firstX;
+        const areaHeight = Math.min(height, (maxRow + 1) * size) - firstY;
+        this._renderer.enterDrawRegion(this._usePenBufferDrawRegionId);
+        const gl = this._renderer.gl;
+        gl.readPixels(firstX, firstY, areaWidth, areaHeight, gl.RGBA, gl.UNSIGNED_BYTE, this._silhouettePixels);
+        const {data} = this._silhouetteImageData;
+        for (let row = 0; row < areaHeight; row++) {
+            const from = row * areaWidth * 4;
+            data.set(
+                this._silhouettePixels.subarray(from, from + (areaWidth * 4)),
+                (((firstY + row) * width) + firstX) * 4
+            );
+        }
+        this._forgetSquares();
+
+        const change = this.silhouetteChange;
+        change.from = this._silhouette.version;
+        this._silhouette.noteChangedPixels();
+        change.to = this._silhouette.version;
+        change.left = Math.floor((firstX - (width / 2) - margin) / quality);
+        change.right = Math.ceil((firstX + areaWidth - (width / 2) + margin) / quality);
+        change.bottom = Math.floor(((height / 2) - firstY - areaHeight - margin) / quality);
+        change.top = Math.ceil(((height / 2) - firstY + margin) / quality);
     }
 }
 
