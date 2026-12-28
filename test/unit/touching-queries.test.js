@@ -497,3 +497,85 @@ test('questions about other drawables make listeners forget', () => {
     askLarge();
     assert.equal(isValid(), false);
 });
+
+test('others can calculate the bounds from the convex hull', () => {
+    let known = 0;
+    for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed++) {
+        const int = createRandom(seed);
+        const renderer = TestRenderer.create();
+        for (let i = 0; i < 3; i++) {
+            const width = 1 + int(20);
+            const height = 1 + int(20);
+            const pixels = Array.from({length: width * height}, () => (
+                int(3) ? [0, 0, 0, 0] : [...COLORS[int(COLORS.length)], 255]
+            ));
+            renderer.addSkin(width, height, pixels.flat());
+        }
+        const drawables = [0, 1, 2].map(i => {
+            const drawable = renderer.addDrawable();
+            drawable.skin = renderer._allSkins[i];
+            drawable.hull = null;
+            drawable.fenceReachListener = {
+                onPositionChanged: () => {}, onDirectionChanged: () => {}, onFenceReachChanged: () => {},
+                onStampChanged: () => {},
+                onHullChanged: () => {
+                    drawable.hull = null;
+                }
+            };
+            return drawable;
+        });
+        for (let step = 0; step < 150; step++) {
+            randomChange(int)(renderer);
+            const drawable = drawables[int(3)];
+            if (int(2)) {
+                renderer.getBounds(drawable.id);
+                drawable.hull = renderer.getHull(drawable.id);
+            }
+            for (const {hull, id, skin, _position: position, _scale: scale, _direction: direction} of drawables) {
+                // Nothing told us that it is outdated.
+                if (hull === null) continue;
+                assert.equal(renderer.getHull(id) || hull, hull);
+                const angle = (270 - direction) * Math.PI / 180;
+                const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+                const [width, height] = skin.size;
+                const [centerX, centerY] = skin.rotationCenter;
+                const points = hull.map(point => {
+                    const x = (centerX - point[0] - 0.5) * scale[0] / 100;
+                    const y = (point[1] + 0.5 - centerY) * scale[1] / 100;
+                    return [position[0] + (x * cos) - (y * sin), position[1] + (x * sin) + (y * cos)];
+                });
+                const actual = renderer.getBounds(id);
+                const margin = 0.01 + (1e-5 * (width + height) * Math.abs(scale[1]));
+                const expectNear = (a, b) => assert.ok(Math.abs(a - b) < margin, `seed ${seed}, step ${step}: ${a}, ${b}`);
+                expectNear(actual.left, Math.min(...points.map(i => i[0])));
+                expectNear(actual.right, Math.max(...points.map(i => i[0])));
+                expectNear(actual.bottom, Math.min(...points.map(i => i[1])));
+                expectNear(actual.top, Math.max(...points.map(i => i[1])));
+                known++;
+            }
+        }
+    }
+    assert.ok(known > SEEDS * 50, `${known}`);
+});
+
+test('replaced methods hide the convex hull', () => {
+    const {renderer} = setupListener();
+    renderer.getBounds(0);
+    assert.ok(Array.isArray(renderer.getHull(0)));
+    for (const [object, name] of [
+        [renderer, 'getBounds'], [Drawable.prototype, 'getFastBounds'], [Drawable.prototype, '_calculateTransform']
+    ]) {
+        const isOwn = Object.prototype.hasOwnProperty.call(object, name);
+        const original = object[name];
+        object[name] = function (...args) {
+            return original.apply(this, args);
+        };
+        assert.equal(renderer.hasNormalBounds(), false);
+        assert.equal(renderer.getHull(0), null);
+        if (isOwn) object[name] = original;
+        else delete object[name];
+        assert.equal(renderer.hasNormalBounds(), true);
+    }
+    renderer._allDrawables[0].updateVisible(false);
+    assert.equal(renderer.getHull(0), null);
+});
