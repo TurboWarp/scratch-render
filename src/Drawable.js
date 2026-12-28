@@ -442,7 +442,11 @@ class Drawable {
     updateEffect (effectName, rawValue) {
         const effectInfo = ShaderManager.EFFECT_INFO[effectName];
         // This is called for all effects of each new clone, and they usually don't have any.
-        if (!rawValue && (this.enabledEffects & effectInfo.mask) === 0) return;
+        if (!rawValue && (this.enabledEffects & effectInfo.mask) === 0) {
+            // Touching blocks have other results while the convex hull is known, so it still has to be forgotten.
+            if (effectInfo.shapeChanges && !this._convexHullDirty) this.setConvexHullDirty();
+            return;
+        }
         this.stateVersion++;
         this._shapeChanged();
         this._setRendererDirty();
