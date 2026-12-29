@@ -1215,6 +1215,8 @@ class RenderWebGL extends EventEmitter {
             this.isDrawing = true;
             this.spriteBatcher.warmUp();
             this.isDrawing = false;
+            // That can draw on the canvas. Browsers then show only what was drawn since the last frame, which is nothing.
+            this.dirty = true;
         }
 
         if (!this.dirty) {
